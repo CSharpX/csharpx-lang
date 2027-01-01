@@ -88,6 +88,7 @@ pub(in crate::gpu) fn launch_abi<'a>(
                 "stream_index":(!aclnn).then_some(if tile.is_some() {params.len()} else {6}),
                 "cpu_capture_bytes":(backend == Backend::Cpu).then_some(8*(slots+params.len())),
                 "portable_capture_bytes":(backend != Backend::Nvidia).then_some(8*(slots+params.len())),
+                "software_fp64": module.sync[id].software_fp64,
                 "effects":effects[id].describe(module.sync[id]),
                 "globals":module.globals.used(id).iter().enumerate().map(|(position,&i)| {
                     let symbol = &module.globals.fields[i];

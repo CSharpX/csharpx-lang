@@ -68,14 +68,10 @@ public static partial class Cuda
     public static int cudaDeviceUnregisterAsyncNotification(int device, nint callback)
         => callback == IntPtr.Zero ? cudaErrorInvalidValue : cudaErrorNotSupported;
 
-#if CSXX_CPU
-    // The reference executor uses native IEEE binary64 storage.
+    // CPU and Ascend both keep the host IEEE binary64 representation.
+    // Ascend performs arithmetic on those bits in software.
     public static int cudaSetDoubleForDevice(ref double d) => cudaSuccess;
     public static int cudaSetDoubleForHost(ref double d) => cudaSuccess;
-#else
-    public static int cudaSetDoubleForDevice(ref double d) => cudaErrorNotSupported;
-    public static int cudaSetDoubleForHost(ref double d) => cudaErrorNotSupported;
-#endif
 #endif
 
     public static int cudaGetDriverEntryPoint(nint symbol, out nint funcPtr, ulong flags)

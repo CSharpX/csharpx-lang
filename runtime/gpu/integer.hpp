@@ -147,6 +147,15 @@ CSXX_INT_INLINE double csxx_i_hiloint2double(int32_t hi, int32_t lo) {
     const uint64_t bits = (uint64_t(uint32_t(hi)) << 32) | uint32_t(lo);
     return __builtin_bit_cast(double, bits);
 }
+#else
+// Ascend device doubles already use the raw IEEE representation.
+CSXX_INT_INLINE int64_t csxx_i_double_as_longlong(uint64_t x) { return __builtin_bit_cast(int64_t, x); }
+CSXX_INT_INLINE uint64_t csxx_i_longlong_as_double(int64_t x) { return uint64_t(x); }
+CSXX_INT_INLINE int32_t csxx_i_double2loint(uint64_t x) { return csxx_i_signed(uint32_t(x)); }
+CSXX_INT_INLINE int32_t csxx_i_double2hiint(uint64_t x) { return csxx_i_signed(uint32_t(x >> 32)); }
+CSXX_INT_INLINE uint64_t csxx_i_hiloint2double(int32_t hi, int32_t lo) {
+    return (uint64_t(uint32_t(hi)) << 32) | uint32_t(lo);
+}
 #endif
 #endif
 

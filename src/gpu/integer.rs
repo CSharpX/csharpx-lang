@@ -1,7 +1,7 @@
 //! Scalar CUDA integer intrinsics and bit-preserving conversions.
 //! The symbol carries the result type to disambiguate signed packed dots.
 use super::Backend;
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result};
 use std::fmt::Write;
 
 const INTEGER: &[(&str, &str, &str)] = &[
@@ -57,10 +57,6 @@ pub(super) fn lower(symbol: &str, backend: Backend) -> Result<String> {
     let (name, result) = symbol["gpu_int_".len()..]
         .split_once("__")
         .context("invalid integer intrinsic")?;
-    ensure!(
-        !matches!(backend, Backend::Ascend | Backend::AscendA2) || !name.contains("double"),
-        "FP64 is unavailable on this Ascend target, including bit conversion __{name}"
-    );
     if matches!(name, "dp4a" | "dp2a_lo" | "dp2a_hi") {
         // Clang CUDA and nvcc differ in scalar dot declarations. Emit the
         // same PTX instruction for both and use the portable code on SM < 61.

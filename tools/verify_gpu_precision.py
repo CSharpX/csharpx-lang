@@ -1,4 +1,4 @@
-"""Bitwise FP16/BF16 conversion oracle for CSharpX host and GPU programs.
+"""Bitwise FP16/BF16 conversion and binary64 arithmetic oracle for CSharpX host and GPU programs.
 
 Requires NumPy and CPU PyTorch for test data only. Compare signaling NaNs
 by classification, since conversions can quiet them or change the payload.
@@ -121,6 +121,86 @@ def verify(compiler, folder, backend, inputs, expected):
     print(f"{backend} passed {len(inputs)} {inputs.dtype} inputs to {types}.", flush=True)
 
 
+ARITHMETIC = """
+using System;
+using System.IO;
+using System.Runtime.InteropServices;
+using static Cuda;
+
+byte[] input = File.ReadAllBytes("pairs.bin");
+int n = input.Length / 16;
+byte[] result = new byte[n*64];
+nint host = IntPtr.Zero;
+nint x = IntPtr.Zero;
+nint y = IntPtr.Zero;
+Check(cudaInit(0));
+try
+{
+    ulong bytes = (ulong)result.Length;
+    Check(cudaMallocHost(out host,bytes));
+    Check(cudaMalloc(out x,(ulong)input.Length));
+    Check(cudaMalloc(out y,bytes));
+    Marshal.Copy(input,0,host,input.Length);
+    Check(cudaMemcpy(x,host,(ulong)input.Length,cudaMemcpyHostToDevice));
+    double offset = 16777217.0;
+    Check(cudaSetDoubleForDevice(ref offset));
+    Check(Kernels.Binary64((n+127)/128,128,x,y,n,2*n,8*n,offset));
+    Check(cudaDeviceSynchronize());
+    Check(cudaMemcpy(host,y,bytes,cudaMemcpyDeviceToHost));
+    Marshal.Copy(host,result,0,result.Length);
+}
+finally
+{
+    cudaDeviceSynchronize();
+    if (y != IntPtr.Zero) cudaFree(y);
+    if (x != IntPtr.Zero) cudaFree(x);
+    if (host != IntPtr.Zero) cudaFreeHost(host);
+    cudaShutdown(0);
+}
+File.WriteAllBytes("arithmetic.bin",result);
+"""
+
+
+def verify_arithmetic(compiler, folder, backends):
+    (folder / "Program.csxx").write_text(ARITHMETIC, encoding="utf-8")
+    shutil.copy2(ROOT / "tests/gpu/Binary64.csxx", folder / "Kernels.csxx")
+    # Exercise subnormals, signed zero, infinities, NaNs, cancellation,
+    # uneven final blocks, scalar argument transport and unordered comparisons.
+    edge = np.array([0, 1, 2, 2**52-1, 2**52, 2**52+1, 0x3fe0000000000000,
+                     0x3ff0000000000000, 0x3ff0000000000001, 0x7fefffffffffffff,
+                     0x7ff0000000000000, 0x7ff0000000000001, 0x7ff8123456789abc], dtype="<u8")
+    edge = np.concatenate([edge, edge | np.uint64(1 << 63)])
+    random = np.random.default_rng(1347).integers(0, 1 << 64, (2, 65537), dtype="<u8")
+    a = np.concatenate([np.repeat(edge, len(edge)), random[0], random[0]])
+    b = np.concatenate([np.tile(edge, len(edge)), random[1],
+                        (random[0] ^ np.uint64(1 << 63)) + (random[1] & 2047) - 1024])
+    np.column_stack([a, b]).astype("<u8", copy=False).tofile(folder / "pairs.bin")
+    x, y = a.view("<f8"), b.view("<f8")
+    with np.errstate(all="ignore"):
+        flags = sum(v.astype(np.int32) << i for i, v in enumerate(
+            (x == y, x != y, x < y, x <= y, x > y, x >= y)))
+        expected = np.column_stack([x+y, x-y, x*y, x/y, np.fmod(x, y), -x, x+16777217., flags])
+    # Negation is a sign-bit operation, even for signaling NaN.
+    expected.view("<u8")[:, 5] = a ^ np.uint64(1 << 63)
+    for backend in backends:
+        output = folder / "arithmetic.bin"
+        output.unlink(missing_ok=True)
+        subprocess.run([compiler, "gpu", "run", ".", "--backend", backend, "--release"],
+                       cwd=folder, check=True, timeout=300)
+        result = np.fromfile(output, dtype="<f8").reshape(len(x), 8)
+        wrong = result.view("<u8") != expected.view("<u8")
+        same_nan = np.isnan(result) & np.isnan(expected)
+        same_nan[:, 5] = False
+        wrong &= ~same_nan
+        if wrong.any():
+            i, j = np.argwhere(wrong)[0]
+            name = ("add", "sub", "mul", "div", "rem", "neg", "scalar", "cmp")[j]
+            raise SystemExit(f"{backend} {name} {a[i]:016x} {b[i]:016x}, "
+                             f"expected {expected.view('<u8')[i,j]:016x}, "
+                             f"got {result.view('<u8')[i,j]:016x}, {wrong.sum()} errors")
+        print(f"{backend} passed {len(x)} binary64 pairs, {result.size} values.", flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("compiler", type=Path)
@@ -139,20 +219,21 @@ def main():
         inputs.astype("<f4", copy=False).tofile(folder / "input.bin")
         for backend in args.backend or ["native", "cpu"]:
             verify(args.compiler.resolve(), folder, backend, inputs, (fp, bf))
-        # Ascend rejects double precision at the type-check boundary.
-        supported = [b for b in (args.backend or ["native", "cpu"]) if not b.startswith("ascend")]
-        if supported:
-            wide = double_cases()
-            with np.errstate(over="ignore", invalid="ignore"):
-                narrow = wide.astype(np.float16)
-                promoted = np.nan_to_num(narrow.astype(np.float64), nan=0,
-                                         posinf=2147483647.0, neginf=-2147483648.0)
-                integers = promoted.astype(np.int32).astype(np.uint16)
-            (folder / "Program.csxx").write_text(program(True), encoding="utf-8")
-            shutil.copy2(ROOT / "tests/gpu/DoubleCasts.csxx", folder / "Kernels.csxx")
-            wide.astype("<f8", copy=False).tofile(folder / "input.bin")
-            for backend in supported:
-                verify(args.compiler.resolve(), folder, backend, wide, (narrow.view(np.uint16), integers))
+
+        wide = double_cases()
+        with np.errstate(over="ignore", invalid="ignore"):
+            narrow = wide.astype(np.float16)
+            promoted = np.nan_to_num(narrow.astype(np.float64), nan=0,
+                                     posinf=2147483647.0, neginf=-2147483648.0)
+            integers = promoted.astype(np.int32).astype(np.uint16)
+        (folder / "Program.csxx").write_text(program(True), encoding="utf-8")
+        shutil.copy2(ROOT / "tests/gpu/DoubleCasts.csxx", folder / "Kernels.csxx")
+        wide.astype("<f8", copy=False).tofile(folder / "input.bin")
+        for backend in args.backend or ["native", "cpu"]:
+            verify(args.compiler.resolve(), folder, backend, wide, (narrow.view(np.uint16), integers))
+        devices = [b for b in (args.backend or ["native", "cpu"]) if b != "native"]
+        if devices:
+            verify_arithmetic(args.compiler.resolve(), folder, devices)
 
 
 if __name__ == "__main__":

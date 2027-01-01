@@ -102,9 +102,7 @@ pub(super) fn ty(t: &Type, backend: Backend) -> Result<String> {
         Type::Float => "float",
         Type::Struct(name) => return Ok(super::records::symbol(name)),
         Type::Double if matches!(backend, Backend::Cpu | Backend::Nvidia) => "double",
-        Type::Double => {
-            bail!("FP64 is unavailable on this Ascend target, use float or select an FP64 backend")
-        }
+        Type::Double => "uint64_t",
         Type::Pointer(inner) => {
             let prefix = if backend == Backend::AscendA2 {
                 "volatile __gm__ "
@@ -433,15 +431,23 @@ fn launcher(
     }
     let mut args = Vec::new();
     for p in &abi.params {
-        args.push(if p.ty == Type::Bool {
-            format!("({} != 0)", p.name)
-        } else if widen_integer(&p.ty) {
-            format!("static_cast<{}>({})", ty(&p.ty, backend)?, p.name)
-        } else {
-            p.name.clone()
-        });
+        args.push(
+            if let Some(value) = super::soft64::launch_arg(backend, &p.ty, &p.name) {
+                value
+            } else if p.ty == Type::Bool {
+                format!("({} != 0)", p.name)
+            } else if widen_integer(&p.ty) {
+                format!("static_cast<{}>({})", ty(&p.ty, backend)?, p.name)
+            } else {
+                p.name.clone()
+            },
+        );
     }
-    module.globals.args(&mut args, id, backend);
+    for &i in module.globals.hidden(id, backend) {
+        let ptr = Type::Pointer(Box::new(module.globals.fields[i].ty.clone()));
+        let name = format!("csxx_data{i}");
+        args.push(super::soft64::launch_arg(backend, &ptr, &name).unwrap_or(name));
+    }
     match backend {
         Backend::Cpu if sync.pack_grid() => {
             args.push(AXES.into());

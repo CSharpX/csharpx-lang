@@ -8,9 +8,9 @@
 |---|---:|---:|---:|---:|---:|
 | nvidia | 302 | 0 | 1 | 0 | 0 |
 | cpu | 0 | 0 | 264 | 1 | 38 |
-| ascend | 0 | 228 | 38 | 0 | 37 |
-| ascend-a2 | 0 | 224 | 42 | 0 | 37 |
-| ascend-a3 | 0 | 224 | 42 | 0 | 37 |
+| ascend | 0 | 228 | 40 | 0 | 35 |
+| ascend-a2 | 0 | 224 | 44 | 0 | 35 |
+| ascend-a3 | 0 | 224 | 44 | 0 | 35 |
 
 - **801** 表示所有重载在直接函数体内的每个 i32 返回值都是常量 `cudaErrorNotSupported`。
   **部分 801** 表示只有部分重载满足此条件。这两列优先统计。
@@ -60,7 +60,7 @@ python3 tools/verify_cuda_routes.py target/debug/csxx --json > target/cuda-route
 | `cudaDeviceGetStreamPriorityRange` | 1 | [CUDA](../runtime/gpu/Streams.csxx#L204) | [本地](../runtime/gpu/Streams.csxx#L251) | [ACL](../runtime/gpu/Streams.csxx#L378) | [ACL](../runtime/gpu/Streams.csxx#L378) | [ACL](../runtime/gpu/Streams.csxx#L378) |
 | `cudaDeviceGetTexture1DLinearMaxWidth` | 1 | [CUDA](../runtime/gpu/DeviceControl.csxx#L56) | [本地](../runtime/gpu/DeviceControl.csxx#L238) | [ACL](../runtime/gpu/DeviceControl.csxx#L238) | [ACL](../runtime/gpu/DeviceControl.csxx#L238) | [ACL](../runtime/gpu/DeviceControl.csxx#L238) |
 | `cudaDeviceGraphMemTrim` | 1 | [CUDA](../runtime/gpu/DeviceControl.csxx#L66) | [本地](../runtime/gpu/DeviceControl.csxx#L275) | [ACL](../runtime/gpu/DeviceControl.csxx#L275) | [ACL](../runtime/gpu/DeviceControl.csxx#L275) | [ACL](../runtime/gpu/DeviceControl.csxx#L275) |
-| `cudaDeviceRegisterAsyncNotification` | 1 | [CUDA](../runtime/gpu/DriverInterop.csxx#L118) | [本地](../runtime/gpu/DriverInterop.csxx#L118) | [本地](../runtime/gpu/DriverInterop.csxx#L118) | [本地](../runtime/gpu/DriverInterop.csxx#L118) | [本地](../runtime/gpu/DriverInterop.csxx#L118) |
+| `cudaDeviceRegisterAsyncNotification` | 1 | [CUDA](../runtime/gpu/DriverInterop.csxx#L114) | [本地](../runtime/gpu/DriverInterop.csxx#L114) | [本地](../runtime/gpu/DriverInterop.csxx#L114) | [本地](../runtime/gpu/DriverInterop.csxx#L114) | [本地](../runtime/gpu/DriverInterop.csxx#L114) |
 | `cudaDeviceReset` | 1 | [CUDA](../runtime/gpu/Cuda.csxx#L83) | [801](../runtime/gpu/Cuda.csxx#L380) | [ACL](../runtime/gpu/Cuda.csxx#L153) | [ACL](../runtime/gpu/Cuda.csxx#L153) | [ACL](../runtime/gpu/Cuda.csxx#L153) |
 | `cudaDeviceSetCacheConfig` | 1 | [CUDA](../runtime/gpu/DeviceControl.csxx#L46) | [本地](../runtime/gpu/DeviceControl.csxx#L220) | [本地](../runtime/gpu/DeviceControl.csxx#L220) | [本地](../runtime/gpu/DeviceControl.csxx#L220) | [本地](../runtime/gpu/DeviceControl.csxx#L220) |
 | `cudaDeviceSetGraphMemAttribute` | 1 | [CUDA](../runtime/gpu/DeviceControl.csxx#L70) | [本地](../runtime/gpu/DeviceControl.csxx#L278) | [ACL](../runtime/gpu/DeviceControl.csxx#L278) | [ACL](../runtime/gpu/DeviceControl.csxx#L278) | [ACL](../runtime/gpu/DeviceControl.csxx#L278) |
@@ -96,8 +96,8 @@ python3 tools/verify_cuda_routes.py target/debug/csxx --json > target/cuda-route
 | `cudaGetDeviceCount` | 1 | [CUDA](../runtime/gpu/Cuda.csxx#L77) | [本地](../runtime/gpu/Cuda.csxx#L390) | [ACL](../runtime/gpu/Cuda.csxx#L219) | [ACL](../runtime/gpu/Cuda.csxx#L219) | [ACL](../runtime/gpu/Cuda.csxx#L219) |
 | `cudaGetDeviceFlags` | 1 | [CUDA](../runtime/gpu/DeviceProperties.csxx#L279) | [本地](../runtime/gpu/DeviceProperties.csxx#L363) | [本地](../runtime/gpu/DeviceProperties.csxx#L363) | [本地](../runtime/gpu/DeviceProperties.csxx#L363) | [本地](../runtime/gpu/DeviceProperties.csxx#L363) |
 | `cudaGetDeviceProperties` | 1 | [CUDA](../runtime/gpu/DeviceProperties.csxx#L273) | [本地](../runtime/gpu/DeviceProperties.csxx#L496) | [ACL](../runtime/gpu/DeviceProperties.csxx#L496) | [ACL](../runtime/gpu/DeviceProperties.csxx#L496) | [ACL](../runtime/gpu/DeviceProperties.csxx#L496) |
-| `cudaGetDriverEntryPoint` | 4 | [CUDA](../runtime/gpu/DriverInterop.csxx#L81) | [本地](../runtime/gpu/DriverInterop.csxx#L81) | [本地](../runtime/gpu/DriverInterop.csxx#L81) | [本地](../runtime/gpu/DriverInterop.csxx#L81) | [本地](../runtime/gpu/DriverInterop.csxx#L81) |
-| `cudaGetDriverEntryPointByVersion` | 4 | [CUDA](../runtime/gpu/DriverInterop.csxx#L84) | [本地](../runtime/gpu/DriverInterop.csxx#L84) | [本地](../runtime/gpu/DriverInterop.csxx#L84) | [本地](../runtime/gpu/DriverInterop.csxx#L84) | [本地](../runtime/gpu/DriverInterop.csxx#L84) |
+| `cudaGetDriverEntryPoint` | 4 | [CUDA](../runtime/gpu/DriverInterop.csxx#L77) | [本地](../runtime/gpu/DriverInterop.csxx#L77) | [本地](../runtime/gpu/DriverInterop.csxx#L77) | [本地](../runtime/gpu/DriverInterop.csxx#L77) | [本地](../runtime/gpu/DriverInterop.csxx#L77) |
+| `cudaGetDriverEntryPointByVersion` | 4 | [CUDA](../runtime/gpu/DriverInterop.csxx#L80) | [本地](../runtime/gpu/DriverInterop.csxx#L80) | [本地](../runtime/gpu/DriverInterop.csxx#L80) | [本地](../runtime/gpu/DriverInterop.csxx#L80) | [本地](../runtime/gpu/DriverInterop.csxx#L80) |
 | `cudaGetErrorName` | 1 | [CUDA](../runtime/gpu/DeviceProperties.csxx#L292) | [本地](../runtime/gpu/DeviceProperties.csxx#L295) | [本地](../runtime/gpu/DeviceProperties.csxx#L295) | [本地](../runtime/gpu/DeviceProperties.csxx#L295) | [本地](../runtime/gpu/DeviceProperties.csxx#L295) |
 | `cudaGetErrorString` | 1 | [CUDA](../runtime/gpu/DeviceProperties.csxx#L293) | [本地](../runtime/gpu/DeviceProperties.csxx#L326) | [本地](../runtime/gpu/DeviceProperties.csxx#L326) | [本地](../runtime/gpu/DeviceProperties.csxx#L326) | [本地](../runtime/gpu/DeviceProperties.csxx#L326) |
 | `cudaGetExportTable` | 1 | [CUDA](../runtime/gpu/DriverInterop.csxx#L41) | [801](../runtime/gpu/DriverInterop.csxx#L62) | [801](../runtime/gpu/DriverInterop.csxx#L62) | [801](../runtime/gpu/DriverInterop.csxx#L62) | [801](../runtime/gpu/DriverInterop.csxx#L62) |
@@ -294,8 +294,8 @@ python3 tools/verify_cuda_routes.py target/debug/csxx --json > target/cuda-route
 | `cudaRuntimeGetVersion` | 1 | [CUDA](../runtime/gpu/DeviceProperties.csxx#L287) | [801](../runtime/gpu/DeviceProperties.csxx#L358) | [801](../runtime/gpu/DeviceProperties.csxx#L358) | [801](../runtime/gpu/DeviceProperties.csxx#L358) | [801](../runtime/gpu/DeviceProperties.csxx#L358) |
 | `cudaSetDevice` | 1 | [CUDA](../runtime/gpu/Cuda.csxx#L81) | [本地](../runtime/gpu/Cuda.csxx#L370) | [ACL](../runtime/gpu/PrimaryContext.csxx#L174) | [ACL](../runtime/gpu/PrimaryContext.csxx#L174) | [ACL](../runtime/gpu/PrimaryContext.csxx#L174) |
 | `cudaSetDeviceFlags` | 1 | [CUDA](../runtime/gpu/DeviceProperties.csxx#L281) | [本地](../runtime/gpu/DeviceProperties.csxx#L370) | [本地](../runtime/gpu/DeviceProperties.csxx#L370) | [本地](../runtime/gpu/DeviceProperties.csxx#L370) | [本地](../runtime/gpu/DeviceProperties.csxx#L370) |
-| `cudaSetDoubleForDevice` | 1 | [CUDA](../runtime/gpu/DriverInterop.csxx#L47) | [本地](../runtime/gpu/DriverInterop.csxx#L73) | [801](../runtime/gpu/DriverInterop.csxx#L76) | [801](../runtime/gpu/DriverInterop.csxx#L76) | [801](../runtime/gpu/DriverInterop.csxx#L76) |
-| `cudaSetDoubleForHost` | 1 | [CUDA](../runtime/gpu/DriverInterop.csxx#L49) | [本地](../runtime/gpu/DriverInterop.csxx#L74) | [801](../runtime/gpu/DriverInterop.csxx#L77) | [801](../runtime/gpu/DriverInterop.csxx#L77) | [801](../runtime/gpu/DriverInterop.csxx#L77) |
+| `cudaSetDoubleForDevice` | 1 | [CUDA](../runtime/gpu/DriverInterop.csxx#L47) | [本地](../runtime/gpu/DriverInterop.csxx#L73) | [本地](../runtime/gpu/DriverInterop.csxx#L73) | [本地](../runtime/gpu/DriverInterop.csxx#L73) | [本地](../runtime/gpu/DriverInterop.csxx#L73) |
+| `cudaSetDoubleForHost` | 1 | [CUDA](../runtime/gpu/DriverInterop.csxx#L49) | [本地](../runtime/gpu/DriverInterop.csxx#L74) | [本地](../runtime/gpu/DriverInterop.csxx#L74) | [本地](../runtime/gpu/DriverInterop.csxx#L74) | [本地](../runtime/gpu/DriverInterop.csxx#L74) |
 | `cudaSetValidDevices` | 1 | [CUDA](../runtime/gpu/DeviceControl.csxx#L60) | [本地](../runtime/gpu/DeviceControl.csxx#L251) | [ACL](../runtime/gpu/DeviceControl.csxx#L251) | [ACL](../runtime/gpu/DeviceControl.csxx#L251) | [ACL](../runtime/gpu/DeviceControl.csxx#L251) |
 | `cudaSignalExternalSemaphoresAsync` | 1 | [CUDA](../runtime/gpu/ExternalResources.csxx#L188) | [801](../runtime/gpu/ExternalResources.csxx#L236) | [801](../runtime/gpu/ExternalResources.csxx#L236) | [801](../runtime/gpu/ExternalResources.csxx#L236) | [801](../runtime/gpu/ExternalResources.csxx#L236) |
 | `cudaStreamAddCallback` | 1 | [CUDA](../runtime/gpu/Streams.csxx#L183) | [本地](../runtime/gpu/Streams.csxx#L183) | [本地](../runtime/gpu/Streams.csxx#L183) | [本地](../runtime/gpu/Streams.csxx#L183) | [本地](../runtime/gpu/Streams.csxx#L183) |

@@ -27,6 +27,14 @@ Check(cudaThreadGetLimit(out ulong stack, cudaLimitStackSize));
 Check(cudaDeviceGetLimit(out ulong fifo, cudaLimitPrintfFifoSize));
 if (stack != 8589934597UL || fifo != 16384UL) throw new Exception("SIMT limit mapping");
 #endif
+foreach (long bits in new long[] { 1L, long.MinValue, 0x7ff0000000000042L, 0x7ff8000012345678L })
+{
+    double value = BitConverter.Int64BitsToDouble(bits);
+    Check(cudaSetDoubleForDevice(ref value));
+    if (BitConverter.DoubleToInt64Bits(value) != bits) throw new Exception("Binary64 device storage");
+    Check(cudaSetDoubleForHost(ref value));
+    if (BitConverter.DoubleToInt64Bits(value) != bits) throw new Exception("Binary64 host storage");
+}
 Cuda.Check(Cuda.cudaProbeDeviceCount(out int during));
 if (during != 2) throw new Exception("Nested device probe");
 Cuda.Check(Cuda.cudaInit(1));

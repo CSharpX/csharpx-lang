@@ -1855,8 +1855,8 @@ status, `driverStatus` and `funcPtr` before using the requested driver ABI.
 `cudaGetExportTable` accepts a 16-byte UUID by reference. Driver exports and
 device notifications require NVIDIA. Notification callbacks must be native,
 with storage valid until unregistration. A local managed trampoline is rejected.
-The deprecated double conversion calls use CUDART on NVIDIA, retain binary64
-on CPU and report unsupported on Ascend.
+The deprecated double conversion calls use CUDART on NVIDIA. CPU and Ascend
+both retain the host binary64 representation, including NaN payloads.
 
 [Peers.csxx](../runtime/gpu/Peers.csxx) forwards
 [peer operations](https://docs.nvidia.com/cuda/archive/12.6.0/cuda-runtime-api/group__CUDART__PEER.html)
@@ -2508,10 +2508,14 @@ or `BFloat16ToUInt16Bits` and their inverses on the host. Numeric conversions
 use round-to-nearest-even when narrowing floating-point values. NaN payloads
 can change during conversion. Explicit integer casts use the same FP32
 intermediate and overflow rules as host code. Direct `double` to `Half`
-rounds once on the host, CPU executor and NVIDIA. Ascend rejects FP64.
+rounds once on the host and all device backends.
 The [precision verifier](../tools/verify_gpu_precision.py) checks the adjacent
 binary32 and binary64 values around each binary16 midpoint, signed zero,
 overflow, NaNs, random bits and subsequent UInt16 conversions.
+It also checks [binary64 arithmetic](../tests/gpu/Binary64.csxx) on each
+selected GPU backend, with 131,750 input pairs, eight results per pair,
+and a final partial block. Arithmetic NaNs are checked by class. Negation
+must preserve the payload and flip only the sign bit.
 
 ```sh
 csxx gpu run examples/GpuPrecision --backend cpu --release
@@ -2529,7 +2533,14 @@ The optional oracle requires NumPy and PyTorch. Supply a device with
   `byte`, `sbyte`, `short`, `ushort`, pointers to those types and scalar
   `bool`, plus the two 16-bit floating formats above. Narrow integer and
   bool scalars cross the host launch ABI as 32-bit integers.
-  CPU and NVIDIA also accept `double` and `double*`.
+  All targets accept `double` and `double*`. CPU and NVIDIA use native
+  arithmetic. Ascend runs [software binary64](../src/gpu/builtins/soft64.csxx)
+  for addition, subtraction, multiplication, division, remainder, comparisons
+  and scalar conversions. `gpu plan` reports `software_fp64` per entry,
+  including transitive uses in private helpers. Copies, bit reinterpretation
+  and sign changes use raw bits. The host launch ABI keeps the original
+  `double` arguments. Software division in particular is expensive. This
+  does not enable native FP64 instructions or FP64 tensor-core operations.
 - [GpuDescriptors](../examples/GpuDescriptors/Kernels.csxx) declares
   `View2D` beside `Kernels` and `Region` inside it. The generated host
   bindings expose `View2D` and `Kernels.Region`. Pass these by value.
@@ -2595,7 +2606,7 @@ The optional oracle requires NumPy and PyTorch. Supply a device with
   with `cargo test --test gpu -- integer_intrinsics`.
 - [Bit-preserving conversions](https://docs.nvidia.com/cuda/archive/12.6.0/cuda-math-api/cuda_math_api/group__CUDA__MATH__INTRINSIC__CAST.html)
   include `__float_as_int`, `__float_as_uint`, `__int_as_float` and
-  `__uint_as_float`. CPU and NVIDIA also accept `__double_as_longlong`,
+  `__uint_as_float`. All targets also accept `__double_as_longlong`,
   `__longlong_as_double`, `__hiloint2double`, `__double2hiint` and
   `__double2loint`. They reinterpret the bits, including signed zero
   and NaN payloads. Ordinary numeric casts still perform conversions.
@@ -2610,8 +2621,8 @@ The optional oracle requires NumPy and PyTorch. Supply a device with
 - `__match_any_sync(mask, value)` and `__match_all_sync(mask, value, &pred)`
   compare bit patterns, including NaN payloads and signed zeros. They return
   `uint` masks. Initialize `int pred = 0;` before passing its address.
-  Inputs may be 32/64-bit signed or unsigned integers, `float` or, on
-  FP64 targets, `double`. `__reduce_add_sync`, `__reduce_min_sync` and
+  Inputs may be 32/64-bit signed or unsigned integers, `float` or
+  `double`. `__reduce_add_sync`, `__reduce_min_sync` and
   `__reduce_max_sync` accept `int` and `uint`. The `and`, `or` and `xor`
   variants accept `uint`. NVIDIA uses native match from SM 70 and native
   integer reduction from SM 80 with shuffle fallbacks on earlier targets.

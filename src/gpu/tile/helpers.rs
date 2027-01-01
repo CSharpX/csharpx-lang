@@ -124,6 +124,7 @@ pub(in crate::gpu) fn inlined_only(
     program: &mut Program,
     tiles: &BTreeMap<usize, Plan>,
     order: &[usize],
+    implicit: &HashSet<usize>,
 ) -> HashSet<usize> {
     // Device functions written in CSharpX in the compiler prelude are
     // emitted only when needed. Walk callers before callees to retain
@@ -132,10 +133,11 @@ pub(in crate::gpu) fn inlined_only(
         .iter()
         .copied()
         .filter(|&id| {
-            program.functions[id]
-                .source
-                .as_ref()
-                .is_some_and(|(_, loc)| loc.file == std::path::Path::new("<gpu>"))
+            !implicit.contains(&id)
+                && program.functions[id]
+                    .source
+                    .as_ref()
+                    .is_some_and(|(_, loc)| loc.file == std::path::Path::new("<gpu>"))
         })
         .collect();
     for plan in tiles.values() {

@@ -34,7 +34,7 @@ GPU 探针默认包一层 `static unsafe class Kernels`。主机样例和 Roslyn
 | P1 | `managed_tls` | 跨线程堆保护 CSXX2027 | 直接把当前作用域保存到托管 TLS |
 | P1 | `delegate_callback` | 缺少 Marshal 方法 CSXX2008 | 传托管闭包给流回调 |
 
-`gpu_double` 在昇腾仍应产生明确的 FP64 能力诊断，只有具备对应指令和运行时的目标才能通过。
+`gpu_double` 的当前实现见 P0.126，昇腾使用软件 FP64，原生指令能力另行验证。
 禁止为了让探针全绿而在生成阶段偷偷换成 FP32。
 
 ## P0.1 返回值中保留名字，运行时按位置传递
@@ -556,8 +556,7 @@ cargo test --test gpu -- device_private_structs gpu_generic_structs
 
 `using T = TorchSharp.torch.Tensor;`、`using F = TorchSharp.torch.nn.functional;`
 和 `using Scalar = float;` 可分别用于张量、函数调用和 GPU 的 `Scalar*` 形参。
-同一组 38 项探针目前 NVIDIA 通过 36 项，昇腾通过 35 项。两边共同剩下两项，
-昇腾还会按目标能力拒绝 FP64。
+当时 38 项探针中 NVIDIA 通过 36 项，昇腾通过 35 项。此后 FP64 已由 P0.126 补齐。
 
 1. `src/ast.rs::UsingAlias` 保存 `loc/scope/name/target/global/namespace`，
    `target` 是完整 `Type`，包含闭合泛型实参、数组和元组字段名。
@@ -681,7 +680,7 @@ cargo test --test gpu -- device_private_structs gpu_generic_structs
 
 `[UnmanagedCallersOnly]` + `Marshal.GetFunctionPointer` 已有静态 ABI。特别注意 .NET 10 允许编译 `Marshal.GetFunctionPointerForDelegate(action)`，但当具体委托类型是 `Action<nint>` 时在运行期抛出 `ArgumentException`。请用具体的 `delegate void HostFn(nint data)` 单独验收成功路径。参见 [Microsoft 文档](https://learn.microsoft.com/en-us/dotnet/api/system.runtime.interopservices.marshal.getfunctionpointerfordelegate?view=net-10.0)。
 
-**同步反向互操作已实现。** 原有 `delegate_callback` 探针保留泛型例子，另加 `native_delegate`。39 项探针在 NVIDIA 上均可编译，Ascend 950 上仅 `gpu_double` 按目标能力拒绝。探针只编译。`cargo test --test ffi2` 会构建 [C 调用方](../tests/ffi/delegate.c) 并真实执行捕获、实例方法、显式类型参数和混合宽度的传参与返回。
+**同步反向互操作已实现。** 原有 `delegate_callback` 探针保留泛型例子，另加 `native_delegate`。当时的 39 项探针在 NVIDIA 上均可编译，Ascend 950 仅拒绝 `gpu_double`，后续见 P0.126。探针只编译。`cargo test --test ffi2` 会构建 [C 调用方](../tests/ffi/delegate.c) 并真实执行捕获、实例方法、显式类型参数和混合宽度的传参与返回。
 
 1. [functional/expressions.rs](../src/functional/expressions.rs) 用显式的 TDelegate 作为方法组及 lambda 的目标类型。`Contracts::collect` 保留 `class.delegate` 标记。不能通过是否存在名叫 Invoke 的方法推断类型。语义绑定入口在 [sema/callbacks.rs](../src/sema/callbacks.rs)，复用接口派发函数 ID。空引用优先抛出 `ArgumentNullException`。目前只支持原生宽度整数、整数、枚举、浮点和指针，按值传参，允许 void 返回。bool、char、含引用或需特殊 ABI 的类型暂报 CSXX2011。
 2. [llvm/ffi/delegates.rs](../src/llvm/ffi/delegates.rs) 为每个 Invoke 生成 64 个静态入口，各自把自己的地址和原始参数交给一个 ABI 适配器。`f.locals[0]` 为托管接收者，不计入 C 参数。其余参数和返回值复用 `classify_type`、`lift_c_value`、`lower_arg_to_c`。`nint` 在托管侧是单字段结构，在 C 侧降为目标宽度的整数。`sema/incremental.rs` 必须重映射派发 ID。
@@ -3478,3 +3477,9 @@ int sum = __reduce_add_sync(mask, value);
 
 - [CSharpX 设备实现](../src/gpu/builtins/fma.csxx) 保留 24×24 位乘积。将两个有效数的最高位对齐到位 62，保留移出部分是否非零，抵消后重新规格化，一次舍入到最近偶数。处理相反无穷、零乘无穷、同号零、溢出抵消和次正规数。语义参照 [CUDA 12.6 单精度数学函数](https://docs.nvidia.com/cuda/archive/12.6.0/cuda-math-api/cuda_math_api/group__CUDA__MATH__SINGLE.html)。
 - [生成代码验证](../tests/gpu/fused_aiv.cpp) 组合 26 个绝对值与 8 种符号，另加 25 万个随机三元组和 25 万个乘积抵消样例。每种编译模式各 640608 个输入，Clang 的 `-ffp-contract=off` 和 `fast` 均与 `std::fma` 逐位相符，NaN 仅检查类别。NVIDIA 的 PTX 检查保留 `fma.rn.f32`。这项验证不包含芯片执行时间。
+
+## P0.126　同一份 double 内核在三个昇腾目标执行软件运算
+
+- [设备算法](../src/gpu/builtins/soft64.csxx) 将有效数对齐到第 62 位。乘法保留 106 位乘积的信息，除法用 53 轮生成额外舍入位与余数，取余按 11 位分组精确归约。次正规结果直接按最终位宽舍入到最近偶数。比较单独表示无序，位转换保留 NaN 载荷及零的符号。覆盖基本算术和转换，尚未覆盖全部双精度超越函数。
+- [生成器](../src/gpu/soft64.rs) 让主机保持原 ABI。SIMT、A2 和 A3 在设备端传递 64 位编码，CPU 和 NVIDIA 仍用原生双精度。`cudaSetDoubleForDevice` 与 `cudaSetDoubleForHost` 在 CPU 和昇腾上都保持位模式。昇腾直接返回 801 的方法由 37 个降至 35 个。`gpu plan` 的 `launch_abi.<name>.software_fp64` 包括私有被调函数内的运算。
+- [表达式模型](../tests/gpu/soft_double.cpp) 对 CPU、昇腾 SIMT、A2、A3 各核对 315,876 对输入，包括 26 种输出。另有 [DMA 调度测试](../tests/gpu/binary64_block.cpp)。[端到端精度工具](../tools/verify_gpu_precision.py) 在 CPU 后端通过 131,750 对输入共 1,054,000 个结果。原生和 CPU 各通过 517,383 个 FP32 及 256,007 个 FP64 转换输入。NVIDIA SM80 PTX 已检查双精度加、乘、除。未在 NVIDIA 或昇腾芯片上运行，软件路径的性能待测。

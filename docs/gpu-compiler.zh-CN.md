@@ -31,7 +31,7 @@ python3 tools/probe_gpu_compiler.py target/debug/csxx --require value_pattern --
 | P1 | `half`，CSXX2003 | FP16、BF16 存储和混合精度 | 已补独立类型、FP32 转换、GPU ABI、张量存储和作用域内设备转换。SM80 以上提供 MMA，昇腾矩阵后端仍需真机验收 |
 | P1 | `thread_static`，CSXX1003 | `no_grad()`、当前流和当前设备 | 已补原生 TLS 与任务堆隔离的托管槽，异步逻辑上下文待实现 |
 | P1 | `static_constant`，CSXX2005 | `using static Cuda` 后的 `cudaSuccess` | 实验分支已补字段、常量和只读检查 |
-| P1 | `gpu_bool`、`gpu_double` | 内核参数和硬件能力 | 实验分支已补布尔 ABI 和 CPU / NVIDIA FP64，昇腾后端明确拒绝 FP64 |
+| P1 | `gpu_bool`、`gpu_double` | 内核参数和硬件能力 | 实验分支已补布尔 ABI、CPU / NVIDIA 原生 FP64 和昇腾软件 FP64 |
 
 ## 已实现，可独立审查
 
@@ -348,8 +348,8 @@ python3 tools/verify_gpu_precision.py target/debug/csxx
 
 实验分支已实现布尔参数的 C ABI。看 `src/gpu/emit.rs::bindings` 和 `launcher`，
 CSharpX 包装函数把 bool 转为 0 或 1，C 边界用 `int32_t`，传设备前再做 `v != 0`。
-FP64 的 CPU 和 NVIDIA 路径保留 64 位字面量、指针和 `fmod`。当前两个昇腾后端在
-`gpu check` 给出内核名、目标名和参数位置。回归用 `16777217.0 % 2.0` 抓住错误的
+FP64 的 CPU 和 NVIDIA 路径保留 64 位字面量、指针和 `fmod`。昇腾后端使用
+[CSharpX 软件算术](../src/gpu/builtins/soft64.csxx)，`gpu plan` 按入口报告 `software_fp64`。回归用 `16777217.0 % 2.0` 抓住错误的
 FP32 中间值。真实硬件要额外测试大数组对齐、流参数位置和混合宽度的寄存器溢出传参。
 
 ## P1.2 线程上下文与资源释放

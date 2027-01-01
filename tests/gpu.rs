@@ -357,9 +357,11 @@ fn integer_intrinsics_match_wide_arithmetic_and_preserve_float_bits() {
         "static unsafe class Kernels { public static void F(long* x) { x[0]=__double_as_longlong(__longlong_as_double(x[0])); } }"
     ).unwrap();
     for target in ["ascend", "ascend-a2", "ascend-a3"] {
-        let invalid = gpu("check", &nested, target).output().unwrap();
-        assert!(!invalid.status.success());
-        assert!(String::from_utf8_lossy(&invalid.stderr).contains("FP64"));
+        for input in [&nested as &Path, fp64] {
+            let device = success(&mut gpu("emit", input, target));
+            assert!(device.contains("csxx_i_double_as_longlong("));
+            assert!(!device.contains("gpu_CsxxF64"));
+        }
     }
     for backend in ["cpu", "ascend", "ascend-a2", "ascend-a3"] {
         let code = success(&mut gpu("emit", source, backend));
@@ -614,7 +616,7 @@ fn atomic_transitions_and_bool_arguments() {
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
-fn double_precision_preserves_literals_and_reports_unsupported_targets() {
+fn double_precision_preserves_literals_and_identifies_software_arithmetic() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     fs::write(
@@ -645,14 +647,21 @@ try {
 "#,
     )
     .unwrap();
-    for backend in ["ascend", "ascend-a2"] {
-        let out = gpu("check", root, backend).output().unwrap();
-        let err = String::from_utf8_lossy(&out.stderr);
-        assert!(
-            !out.status.success()
-                && err.contains("FP64")
-                && err.contains("parameter 1 of Kernels.Precision"),
-            "{err}"
+    for backend in ["ascend", "ascend-a2", "ascend-a3"] {
+        success(&mut gpu("check", root, backend));
+        let code = success(&mut gpu("emit", root, backend));
+        assert!(code.contains("0x4170000010000000ull"));
+        assert!(code.contains("gpu_CsxxF64Rem(") && code.contains("gpu_CsxxF64Add("));
+        assert!(!code.contains("gpu_CsxxF64Div(") && !code.contains("gpu_CsxxF64Mul("));
+        assert!(code.contains("double* v0, double v1, int32_t v2"));
+        assert!(code.contains("reinterpret_cast<uint64_t*>(v0), __builtin_bit_cast(uint64_t, v1)"));
+    }
+    for backend in ["cpu", "nvidia", "ascend", "ascend-a2", "ascend-a3"] {
+        let plan: serde_json::Value =
+            serde_json::from_str(&success(&mut gpu("plan", root, backend))).unwrap();
+        assert_eq!(
+            plan["launch_abi"]["Precision"]["software_fp64"],
+            backend.starts_with("ascend")
         );
     }
     let cuda = success(&mut gpu("emit", root, "nvidia"));
@@ -2049,6 +2058,9 @@ fn generic_entries_are_closed_before_device_lowering() {
         assert!(text.contains("gpu_launch_Copy__ushort("));
         assert!(text.contains("gpu_launch_Fill__uint("));
         assert!(!text.contains("gpu_launch_Copy__float("));
+        let doubles = success(gpu("emit", root, backend).args(["--specialize", "Copy<double>"]));
+        assert!(doubles.contains("gpu_launch_Copy__double("));
+        assert!(!doubles.contains("gpu_CsxxF64"));
     }
     for (args, needle) in [
         (vec!["Copy<float>"], "Kernels.Copy<int>"),
@@ -2056,7 +2068,6 @@ fn generic_entries_are_closed_before_device_lowering() {
             vec!["Copy<int>", "Copy<System.Int32>"],
             "duplicate GPU specialization",
         ),
-        (vec!["Copy<double>"], "FP64 is unavailable"),
         (vec!["Fill<byte>"], "Kernels.Fill<"),
         (vec!["Ghost<int>"], "no generic GPU entry"),
         (vec!["Fill<decimal>"], "unsupported GPU type"),
@@ -5605,10 +5616,12 @@ fn gpu_structs_diagnose_unsupported_fields_and_track_field_divergence() {
         src.replace("public int width", "public double width"),
     )
     .unwrap();
-    for action in ["check", "plan", "emit"] {
-        let bad = gpu(action, &file, "ascend").output().unwrap();
-        assert_eq!(bad.status.code(), Some(1), "{bad:?}");
-        assert!(String::from_utf8_lossy(&bad.stderr).contains("FP64"));
+    for backend in ["ascend", "ascend-a2", "ascend-a3"] {
+        success(&mut gpu("check", &file, backend));
+        let emitted = success(&mut gpu("emit", &file, backend));
+        assert!(emitted.contains("__builtin_bit_cast(uint64_t, "));
+        let plan = success(&mut gpu("plan", &file, backend));
+        assert!(plan.contains("\"type\": \"double\""));
     }
 }
 
@@ -7018,4 +7031,107 @@ fn fused_multiply_add_rounds_only_once_in_aiv_device_code() {
             "640608 fused multiply-add cases passed\n"
         );
     }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn generated_binary64_expressions_match_host_bits_and_rounding() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let source = Path::new("tests/gpu/SoftDouble.csxx");
+    let cuda = success(&mut gpu("emit", source, "nvidia"));
+    assert!(cuda.contains("fmod(") && !cuda.contains("gpu_CsxxF64"));
+    let clang = std::env::var_os("CSXX_CLANG").unwrap_or_else(|| "clang++".into());
+    let executable = root.join("binary64");
+    for (backend, mode) in [
+        ("ascend", "-DMODEL_SIMT"),
+        ("ascend-a2", "-DMODEL_AIV"),
+        ("ascend-a3", "-DMODEL_AIV"),
+        ("cpu", "-DHOST_EXECUTOR"),
+    ] {
+        let code = success(&mut gpu("emit", source, backend));
+        let header = if backend == "cpu" {
+            assert!(!code.contains("gpu_CsxxF64"));
+            code
+        } else {
+            let start = code
+                .find(if backend == "ascend" {
+                    "#define CSXX_FP_INLINE"
+                } else {
+                    "struct GpuDim"
+                })
+                .unwrap();
+            let launch = code.find("extern \"C\" int gpu_launch_SoftDouble").unwrap();
+            let end = launch + code[launch..].find("\n}\n").unwrap() + 3;
+            let header = format!("{}{}", &code[start..launch], &code[end..]);
+            assert!(header.contains("gpu_CsxxF64Div(") && header.contains("gpu_CsxxF64Integer("));
+            header
+        };
+        fs::write(root.join("soft_double.hpp"), header).unwrap();
+        success(
+            Command::new(&clang)
+                .args([
+                    "--driver-mode=g++",
+                    "-std=c++17",
+                    "-Werror",
+                    "-ffp-contract=off",
+                    "-O2",
+                    "-pthread",
+                    mode,
+                    "-I",
+                ])
+                .arg(root)
+                .arg("tests/gpu/soft_double.cpp")
+                .arg("-o")
+                .arg(&executable),
+        );
+        assert_eq!(
+            success(&mut Command::new(&executable)),
+            "315876 binary64 pairs passed\n",
+            "{backend}"
+        );
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn binary64_block_dma_preserves_signed_zero_and_scalar_offsets() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let source = Path::new("tests/gpu/Binary64.csxx");
+    for backend in ["ascend", "ascend-a2", "ascend-a3", "cpu", "nvidia"] {
+        let plan: serde_json::Value =
+            serde_json::from_str(&success(&mut gpu("plan", source, backend))).unwrap();
+        assert_eq!(
+            plan["launch_abi"]["Binary64"]["software_fp64"],
+            backend.starts_with("ascend")
+        );
+        if backend.starts_with("ascend-a") {
+            assert_eq!(plan["dispatch"]["Binary64"], "ascend-block-dma");
+        }
+    }
+    let code = success(&mut gpu("emit", source, "ascend-a2"));
+    let start = code.find("struct GpuDim").unwrap();
+    let launch = code.find("extern \"C\" int gpu_launch_Binary64").unwrap();
+    let end = launch + code[launch..].find("\n}\n").unwrap() + 3;
+    let header = format!("{}{}", &code[start..launch], &code[end..]);
+    fs::write(root.join("binary64_block.hpp"), header).unwrap();
+    let clang = std::env::var_os("CSXX_CLANG").unwrap_or_else(|| "clang++".into());
+    let executable = root.join("binary64_block");
+    success(
+        Command::new(clang)
+            .args([
+                "--driver-mode=g++",
+                "-std=c++17",
+                "-Werror",
+                "-ffp-contract=off",
+                "-O2",
+                "-I",
+            ])
+            .arg(root)
+            .arg("tests/gpu/binary64_block.cpp")
+            .arg("-o")
+            .arg(&executable),
+    );
+    success(&mut Command::new(executable));
 }

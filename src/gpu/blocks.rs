@@ -17,6 +17,7 @@ const WRITE_BYTES: usize = 1024;
 pub(super) fn declare(out: &mut String) -> Result<()> {
     for ty in [
         "float",
+        "double",
         "long",
         "int",
         "uint",
@@ -259,7 +260,7 @@ fn bind(f: &mut Function, markers: &Markers) -> Result<Option<Plan>> {
                 Access::Update => READ_BYTES + WRITE_BYTES,
             },
             guard: extent(count, f.param_count, true)?,
-            scalar: emit::ty(t, Backend::Cpu)?,
+            scalar: emit::ty(t, Backend::AscendA2)?,
         };
         spans.insert(i, span);
         *s = S::Block(Vec::new());

@@ -10,7 +10,7 @@
 | 2 | 设备编译器 | Tile 归约与矩阵布局、AIV 活跃区间 | 生成计划可解释，消除中间搬运，显式保留别名与独立舍入限制 |
 | 3 | 设备运行时和硬件验证 | 明确 FP64 与跨网格原子能力边界 | 对不具备能力的目标保留诊断，对实卡记录执行与误差 |
 
-64 个相同探针中 NVIDIA 通过 64，Ascend SIMT 通过 63，A2、A3 各通过 62。包括 `boxed_equals` 在内的主机探针现已全部通过。`gpu_double` 在昇腾上被拒绝。`gpu_address` 在 A2/A3 上测试跨网格原子，当前拒绝是预期行为。框架 API 进度见[声明清单](gpu-api.zh-CN.md)，样例见 [tile-rs 对照](gpu-tile-rs.zh-CN.md)。
+64 个相同探针中 NVIDIA 和 Ascend SIMT 都通过 64，A2、A3 各通过 63。包括 `boxed_equals` 在内的主机探针现已全部通过。`gpu_double` 在昇腾上由 CSharpX 软件双精度实现。`gpu_address` 在 A2/A3 上测试跨网格原子，当前拒绝是预期行为。框架 API 进度见[声明清单](gpu-api.zh-CN.md)，样例见 [tile-rs 对照](gpu-tile-rs.zh-CN.md)。
 
 ```sh
 cargo build --locked --offline
@@ -201,9 +201,17 @@ target/debug/csxx gpu plan libraries/TorchSharp/Kernels.csxx --backend ascend-a2
 3. [fma.csxx](../src/gpu/builtins/fma.csxx) 只用整数和位重解释，保持乘积精度直到最后舍入。后续扩展 [Tile 辅助函数分析](../src/gpu/tile/helpers.rs) 时，建议为显式融合乘加增加独立的三元节点，键包含三项输入、元素类型和舍入模式。禁止用普通乘法和加法重建显式 `fmaf`。不能证明等价时回到标量实现。不要把要求独立舍入的乘法自动融合。
 4. `cargo test --locked --release --test gpu -- fused_multiply_add_rounds` 核对 A2 的生成代码。`verify_gpu_ptx.py` 要求 NVIDIA 的 Fused 样例出现 `fma.rn.f32`。真机还要按相同的输入位模式分别检查次正规值、抵消和符号位。
 
+### 4.6　移植昇腾软件双精度
+
+1. 将 [soft64.csxx](../src/gpu/builtins/soft64.csxx) 注入昇腾私有前导声明。语义检查、泛型实例化、布局、参数捕获保持 `Type::Double`，只在设备 C++ 发射阶段改为 `uint64_t`。入口标量用 `__builtin_bit_cast`，指针按地址传递。结构体展开字段和隐式全局变量参数走同一规则。
+2. 在 [check_calls](../src/gpu/check.rs) 收集显式调用时，加入 [Helpers::called](../src/gpu/soft64.rs) 返回的隐式调用边，让叶子先于使用者。将 `software_fp64` 逐级合并到入口。`inlined_only` 必须保留隐式根和依赖。纯拷贝不应引入运算函数。
+3. 在 [body.rs](../src/gpu/emit/body.rs) 保留左右求值顺序，先取得左操作数类型，再区分浮点运算和整数运算。比较结果是 `bool`，仅检查结果类型会漏掉所有双精度比较。复合赋值与后置自增只取址一次。转换同时检查 `Widen` 和 `NumericCast`，从 FP64 到 Half 直接按目标尾数舍入。
+4. 优化顺序建议先分析热点。用闭区间常量传播消除已知指数差的移位，保留粘滞位。除法优化可尝试一次生成多位商，须证明余数界限并分别验算刚好半个最小次正规单位、进位成最小正规数和最大有限值上溢。加乘分离时禁止融合舍入。`software_fp64` 继续在 `gpu plan` 中可见。
+5. `cargo test --locked --release --test gpu -- binary64 double_precision integer_intrinsics`。其中 [分块用例](../tests/gpu/binary64_block.cpp) 用 1、2、7、32 核逆序，检查 4,099 对输入、末块、写回字节和保护字。硬件主机用 `python3 tools/verify_gpu_precision.py target/release/csxx --backend ascend-a2`，设备参数可换成 `ascend-a3`、`ascend` 或 `nvidia`。记录编译器选项，检查 FTZ、NaN 分类和负零。
+
 ## 5　真机准入与性能记录
 
-- `gpu_double` 必须区分主机 FP64 存储和设备 FP64 运算。当前三个昇腾目标拒绝该设备探针。只有工具链、芯片和数值测试都满足后才开放对应能力。不得静默改为 FP32。
+- `gpu_double` 的主机 ABI、原始位传递和标量软件算术已合入实验分支。见第 4 节。昇腾真机须核验 64 位整数移位、高半乘法、设备函数调用栈及 8 字节 GM 对齐。若芯片支持原生 FP64，切换前对比逐位结果和运行时间。保留软件模式，禁止自动降为 FP32。
 - `gpu_address` 的地址表达式已支持。A2/A3 串行模拟的原子操作只在单个独占网格内成立。`GridExclusive()` 是调用方对目标内存独占的保证。共享指针、跨流写入、并发网格不能由编译器擅自添加此标记。
 - 实卡记录至少包括提交号、硬件、驱动、CUDA 或 CANN 版本、输入形状、dtype、逻辑布局、实际入口、预热次数、同步点、P50/P95、峰值显存、传输字节、最大误差和首个失败坐标。异步执行需在测量终点等待目标流。关掉 trace 再测吞吐。未执行的目标登记为未测。
 

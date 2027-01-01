@@ -281,11 +281,15 @@ const MATH: &[(&str, &str)] = &[
     ("float x, int n", "ldexpf scalbnf"),
 ];
 
-fn prelude(simt: bool) -> Result<String> {
+fn prelude(backend: super::Backend) -> Result<String> {
     let mut decls = String::new();
     super::blocks::declare(&mut decls)?;
     super::image::declare(&mut decls)?;
     super::integer::declare(&mut decls)?;
+    let simt = backend != super::Backend::AscendA2;
+    if backend.soft64() {
+        decls.push_str(include_str!("builtins/soft64.csxx"));
+    }
     super::warp::declare(&mut decls)?;
     for (code, result, name, input) in [
         ("f32_f16", "System.Half", "__float2half", "float"),
@@ -413,6 +417,11 @@ fn declarations(class: &Class) -> Result<HashSet<String>> {
     let mut entries = HashSet::new();
     for m in &class.methods {
         ensure!(
+            !m.name.starts_with("CsxxF64"),
+            "{}: CsxxF64 is reserved for binary64 device helpers",
+            m.loc
+        );
+        ensure!(
             !m.instance
                 && !m.external
                 && !m.is_partial
@@ -456,6 +465,7 @@ pub(super) struct Sync {
     pub warp_match_reduce: bool,
     pub atomic: bool,
     pub exclusive: bool,
+    pub software_fp64: bool,
     pub aiv_scalar: bool,
     pub aiv_math: bool,
     pub aiv_advanced: u8,
@@ -475,6 +485,7 @@ impl Sync {
 }
 
 struct CallSummary {
+    implicit: HashSet<usize>,
     barriers: HashSet<usize>,
     sync: Vec<Sync>,
     order: Vec<usize>,
@@ -484,6 +495,8 @@ struct CallSummary {
 // Visit leaves first. A helper may reach a barrier through any number of
 // intervening calls. Counting edges also detects cycles without recursive DFS.
 fn check_calls(program: &mut hir::Program, entries: &HashSet<String>) -> Result<CallSummary> {
+    let double = super::soft64::Helpers::bind(program);
+    let mut implicit = HashSet::new();
     let count = program.functions.len();
     let exclusive = program
         .functions
@@ -550,6 +563,12 @@ fn check_calls(program: &mut hir::Program, entries: &HashSet<String>) -> Result<
                 expr.kind,
                 hir::ExprKind::Builtin(hir::Builtin::StackBytes(_), _) | hir::ExprKind::Address(_)
             );
+            if let Some(callee) = double.called(expr) {
+                callers[callee].push(id);
+                pending[id] += 1;
+                implicit.insert(callee);
+                sync[id].software_fp64 = true;
+            }
             if let hir::ExprKind::Call(callee, _) = expr.kind {
                 callers[callee].push(id);
                 pending[id] += 1;
@@ -585,6 +604,7 @@ fn check_calls(program: &mut hir::Program, entries: &HashSet<String>) -> Result<
             sync[caller].warp |= sync[id].warp;
             sync[caller].warp_match_reduce |= sync[id].warp_match_reduce;
             sync[caller].atomic |= sync[id].atomic;
+            sync[caller].software_fp64 |= sync[id].software_fp64;
             sync[caller].aiv_scalar |= sync[id].aiv_scalar;
             sync[caller].aiv_math |= sync[id].aiv_math;
             sync[caller].aiv_advanced |= sync[id].aiv_advanced;
@@ -606,6 +626,7 @@ fn check_calls(program: &mut hir::Program, entries: &HashSet<String>) -> Result<
             || callers[id].iter().any(|&caller| sync[caller].logical_lane);
     }
     Ok(CallSummary {
+        implicit,
         barriers: kernels,
         sync,
         order,
@@ -622,18 +643,24 @@ fn check(
     profile: &super::tiling::Profile,
 ) -> Result<Module> {
     let unit = super::sources::parse(path, source, simt)?;
-    check_units(path, vec![unit], simt, requested, profile)
+    let backend = if simt {
+        super::Backend::Nvidia
+    } else {
+        super::Backend::AscendA2
+    };
+    check_units(path, vec![unit], backend, requested, profile)
 }
 
 pub(super) fn check_units(
     path: &Path,
     mut files: Vec<crate::ast::File>,
-    simt: bool,
+    backend: super::Backend,
     requested: &[String],
     profile: &super::tiling::Profile,
 ) -> Result<Module> {
+    let simt = backend != super::Backend::AscendA2;
     let mut builtins =
-        parser::parse_uncached_with_defines(Path::new("<gpu>"), &prelude(simt)?, &[])?;
+        parser::parse_uncached_with_defines(Path::new("<gpu>"), &prelude(backend)?, &[])?;
     // Split modules have to merge partial declarations before specializing
     // user methods. Resolve the intrinsic signatures here as well, in their
     // own scope, so Half and BFloat16 are scalars before ABI validation.
@@ -723,7 +750,8 @@ pub(super) fn check_units(
     globals.collect(&program, &summary.order, &effects)?;
     super::blocks::validate_effects(&program, &blocks, &effects)?;
     let tiles = super::tile::collect(&mut program, &entries, profile, !simt)?;
-    let inlined = super::tile::inlined_only(&mut program, &tiles, &summary.order);
+    let inlined =
+        super::tile::inlined_only(&mut program, &tiles, &summary.order, &summary.implicit);
     let mut used = HashSet::new();
     let mut symbols = Vec::with_capacity(program.functions.len());
     for (id, f) in program.functions.iter().enumerate() {

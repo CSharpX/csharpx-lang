@@ -1,5 +1,6 @@
 //! Lower the freestanding scalar and pointer subset. Reject other HIR before
 //! invoking a toolchain, including in check mode and in unused helpers.
+use super::super::soft64;
 use super::super::spaces::{Signature, Space};
 use super::{Backend, Module, ty};
 use crate::hir::{Builtin as B, Expr, ExprKind as E, Stmt as S, Type};
@@ -271,6 +272,9 @@ impl Body<'_> {
         let t = ty(&e.ty, self.backend)?;
         Ok(match &e.kind {
             E::Const(n) => match e.ty {
+                Type::Double if self.backend.soft64() => {
+                    format!("0x{:016x}ull", (*n as f64).to_bits())
+                }
                 Type::Bool => (*n != 0).to_string(),
                 Type::UInt => format!("{}u", *n as u32),
                 Type::ULong => format!("{}ull", *n as u64),
@@ -280,6 +284,9 @@ impl Body<'_> {
                 Type::Int => n.to_string(),
                 _ => format!("static_cast<{t}>({n})"),
             },
+            E::Float(x) if e.ty == Type::Double && self.backend.soft64() => {
+                format!("0x{:016x}ull", x.to_bits())
+            }
             E::Float(x) if e.ty == Type::Double && x.is_finite() => format!("{x:?}"),
             E::Float(x) if e.ty == Type::Float && (*x as f32).is_finite() => {
                 format!("{:?}f", *x as f32)
@@ -378,9 +385,30 @@ impl Body<'_> {
                     format!("(*{})", self.expr(p)?)
                 }
             }
+            E::Widen(x)
+                if self.backend.soft64() && (e.ty == Type::Double || x.ty == Type::Double) =>
+            {
+                let value = self.expr(x)?;
+                soft64::cast(
+                    self.backend,
+                    &x.ty,
+                    &e.ty,
+                    &value,
+                    &mut self.features.reduced,
+                )?
+            }
             E::Widen(x) => format!("static_cast<{t}>({})", self.expr(x)?),
             E::Builtin(B::NumericCast, args) if args.len() == 1 => {
                 let value = self.expr(&args[0])?;
+                if self.backend.soft64() && (e.ty == Type::Double || args[0].ty == Type::Double) {
+                    return soft64::cast(
+                        self.backend,
+                        &args[0].ty,
+                        &e.ty,
+                        &value,
+                        &mut self.features.reduced,
+                    );
+                }
                 if args[0].ty.floating() && e.ty.integral() {
                     self.features.reduced = true;
                     let kind = match e.ty {
@@ -404,7 +432,9 @@ impl Body<'_> {
             }
             E::Unary(op, x) if matches!(op.as_str(), "-" | "!" | "~") => {
                 let arg = self.expr(x)?;
-                if op == "-" && matches!(e.ty, Type::Int | Type::Long) {
+                if op == "-" && self.backend.soft64() && e.ty == Type::Double {
+                    soft64::negate(&arg)
+                } else if op == "-" && matches!(e.ty, Type::Int | Type::Long) {
                     format!("static_cast<{t}>(-static_cast<u{t}>({arg}))")
                 } else {
                     format!("({op}({arg}))")
@@ -420,10 +450,10 @@ impl Body<'_> {
                     let tmp = self.temp(a)?;
                     format!(
                         "({tmp} = {left}, {})",
-                        binary(op, &tmp, &right, &e.ty, self.backend)?
+                        binary(op, &tmp, &right, &a.ty, &e.ty, self.backend)?
                     )
                 } else {
-                    binary(op, &left, &right, &e.ty, self.backend)?
+                    binary(op, &left, &right, &a.ty, &e.ty, self.backend)?
                 }
             }
             E::Sequence(a, b) => format!("({}, {})", self.expr(a)?, self.expr(b)?),
@@ -513,10 +543,10 @@ impl Body<'_> {
                     "bf16"
                 };
                 let left = format!("csxx_{kind}_f32({previous})");
-                let result = binary(op, &left, &rhs, &Type::Float, self.backend)?;
+                let result = binary(op, &left, &rhs, &Type::Float, &Type::Float, self.backend)?;
                 format!("csxx_f32_{kind}({result})")
             } else {
-                binary(op, &previous, &rhs, &target.ty, self.backend)?
+                binary(op, &previous, &rhs, &target.ty, &target.ty, self.backend)?
             }
         } else {
             rhs
@@ -752,7 +782,17 @@ impl Body<'_> {
     }
 }
 
-fn binary(op: &str, a: &str, b: &str, result: &Type, backend: Backend) -> Result<String> {
+fn binary(
+    op: &str,
+    a: &str,
+    b: &str,
+    lhs: &Type,
+    result: &Type,
+    backend: Backend,
+) -> Result<String> {
+    if backend.soft64() && *lhs == Type::Double {
+        return soft64::binary(backend, op, a, b);
+    }
     let t = ty(result, backend)?;
     let op = match op {
         "ptr+" | "revptr+" => "+",

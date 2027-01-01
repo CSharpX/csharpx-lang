@@ -1,0 +1,231 @@
+// IEEE binary64 for devices without native double arithmetic. Values cross
+// the launch boundary unchanged. Integers carry the sign, exponent and
+// fraction, including NaN payloads on bit copies. Arithmetic uses nearest
+// even and gradual underflow. No FP32 intermediate or host math library.
+//
+// Exp and Sig take a nonzero, positive, finite bit pattern. Even for a
+// subnormal the leading one of Sig is at bit 52.
+private static int CsxxF64Exp(ulong a)
+{
+    int field=(int)(a>>52);
+    if (field!=0) return field-1023;
+    return -1011-__clzll((long)a);
+}
+
+private static ulong CsxxF64Sig(ulong a)
+{
+    if ((a>>52)==0UL) return a<<(__clzll((long)a)-11);
+    return 0x0010000000000000UL|(a&0x000fffffffffffffUL);
+}
+
+private static ulong CsxxF64Jam(ulong a, int shift)
+{
+    if (shift<=0 || a==0UL) return a;
+    if (shift>=64) return 1UL;
+    return (a>>shift)|((a<<(64-shift))!=0UL ? 1UL : 0UL);
+}
+
+// 1 <= cut <= 63. The least significant input bit includes any sticky bits.
+private static ulong CsxxF64Nearest(ulong a, int cut)
+{
+    ulong mid=1UL<<(cut-1);
+    ulong tail=a&((mid<<1)-1UL);
+    ulong kept=a>>cut;
+    if (tail>mid || (tail==mid && (kept&1UL)!=0UL)) kept++;
+    return kept;
+}
+
+// The leading one is at bit 62. Add it to an exponent one below the
+// destination exponent. A rounding carry can cross a binade, including
+// the transitions to the smallest normal and to infinity.
+private static ulong CsxxF64Round(ulong sign, ulong m, int e)
+{
+    if (e>1023) return sign|0x7ff0000000000000UL;
+    if (e< -1075) return sign;
+    int cut=e< -1022 ? -1012-e : 10;
+    ulong field=e< -1022 ? 0UL : (ulong)(e+1022)<<52;
+    return sign|(field+CsxxF64Nearest(m,cut));
+}
+
+private static ulong CsxxF64Pack(ulong sign, ulong m, int e)
+{
+    if (m==0UL) return sign;
+    int shift=__clzll((long)m)-1;
+    if (shift<0) m=(m>>1)|(m&1UL);
+    else m<<=shift;
+    return CsxxF64Round(sign,m,e-shift);
+}
+
+private static ulong CsxxF64Add(ulong x, ulong y)
+{
+    ulong mask=0x7fffffffffffffffUL;
+    ulong a=x&mask;
+    ulong b=y&mask;
+    if (b>a) return CsxxF64AddOrdered(y,x,b,a);
+    return CsxxF64AddOrdered(x,y,a,b);
+}
+
+private static ulong CsxxF64AddOrdered(ulong x, ulong y, ulong a, ulong b)
+{
+    ulong inf=0x7ff0000000000000UL;
+    ulong sign=x&0x8000000000000000UL;
+    bool same=((x^y)>>63)==0UL;
+    if (a>=inf)
+    {
+        if (a>inf || (b==inf && !same)) return 0x7ff8000000000000UL;
+        return x;
+    }
+    if (a==0UL) return x&y;
+    if (b==0UL) return x;
+    if (!same && a==b) return 0UL;
+    int e=CsxxF64Exp(a);
+    ulong m=CsxxF64Sig(a)<<10;
+    ulong n=CsxxF64Jam(CsxxF64Sig(b)<<10,e-CsxxF64Exp(b));
+    return CsxxF64Pack(sign,same ? m+n : m-n,e);
+}
+
+private static ulong CsxxF64Mul(ulong x, ulong y)
+{
+    ulong sign=(x^y)&0x8000000000000000UL;
+    ulong a=x&0x7fffffffffffffffUL;
+    ulong b=y&0x7fffffffffffffffUL;
+    ulong inf=0x7ff0000000000000UL;
+    if (a>inf || b>inf) return 0x7ff8000000000000UL;
+    if (a==inf || b==inf)
+    {
+        if (a==0UL || b==0UL) return 0x7ff8000000000000UL;
+        return sign|inf;
+    }
+    if (a==0UL || b==0UL) return sign;
+    // A 53 x 53 product has its leading one at bit 104 or 105.
+    ulong m=CsxxF64Sig(a);
+    ulong n=CsxxF64Sig(b);
+    ulong product=(__umul64hi(m,n)<<22)|CsxxF64Jam(m*n,42);
+    return CsxxF64Pack(sign,product,CsxxF64Exp(a)+CsxxF64Exp(b));
+}
+
+private static ulong CsxxF64Div(ulong x, ulong y)
+{
+    ulong sign=(x^y)&0x8000000000000000UL;
+    ulong a=x&0x7fffffffffffffffUL;
+    ulong b=y&0x7fffffffffffffffUL;
+    ulong inf=0x7ff0000000000000UL;
+    if (a>inf || b>inf || (a==inf && b==inf) || (a==0UL && b==0UL))
+        return 0x7ff8000000000000UL;
+    if (a==inf || b==0UL) return sign|inf;
+    if (a==0UL || b==inf) return sign;
+    int e=CsxxF64Exp(a)-CsxxF64Exp(b);
+    ulong m=CsxxF64Sig(a);
+    ulong n=CsxxF64Sig(b);
+    if (m<n) { m<<=1; e--; }
+    // One quotient bit, 52 fraction bits, one rounding bit, and a sticky
+    // bit from the final remainder suffice for any output exponent.
+    ulong q=1UL;
+    ulong r=m-n;
+    for (int j=0;j<53;j++)
+    {
+        r<<=1;
+        q<<=1;
+        if (r>=n) { r-=n; q++; }
+    }
+    return CsxxF64Round(sign,(q<<9)|(r==0UL ? 0UL : 1UL),e);
+}
+
+private static ulong CsxxF64Rem(ulong x, ulong y)
+{
+    ulong a=x&0x7fffffffffffffffUL;
+    ulong b=y&0x7fffffffffffffffUL;
+    ulong inf=0x7ff0000000000000UL;
+    if (a>=inf || b>inf || b==0UL) return 0x7ff8000000000000UL;
+    if (a<b) return x;
+    int e=CsxxF64Exp(b);
+    int gap=CsxxF64Exp(a)-e;
+    ulong n=CsxxF64Sig(b);
+    ulong r=CsxxF64Sig(a)%n;
+    // Reduce the shifted numerator in exact chunks without first rounding
+    // x/y. Even a gap of 2097 cannot overflow the numerator.
+    while (gap>=11 && r!=0UL) { r=(r<<11)%n; gap-=11; }
+    if (r!=0UL) r=(r<<gap)%n;
+    return CsxxF64Pack(x&0x8000000000000000UL,r<<10,e);
+}
+
+// -1, 0, 1 and 2 (unordered). Both signed zeros compare equal.
+private static int CsxxF64Cmp(ulong x, ulong y)
+{
+    ulong a=x&0x7fffffffffffffffUL;
+    ulong b=y&0x7fffffffffffffffUL;
+    if (a>0x7ff0000000000000UL || b>0x7ff0000000000000UL) return 2;
+    if (x==y || (a|b)==0UL) return 0;
+    if ((x>>63)!=(y>>63)) return (x>>63)==0UL ? 1 : -1;
+    return ((a<b)==((x>>63)==0UL)) ? -1 : 1;
+}
+
+// Conversion from binary32 is exact. Quiet a signaling NaN, keeping its
+// sign and payload. The subnormal case uses fraction * 2^-149.
+private static ulong CsxxF64FromF32(float value)
+{
+    uint bits=__float_as_uint(value);
+    ulong sign=(ulong)(bits>>31)<<63;
+    ulong frac=bits&0x007fffffU;
+    uint field=(bits>>23)&255U;
+    if (field==0U) return CsxxF64Pack(sign,frac,-87);
+    if (field==255U)
+    {
+        if (frac==0UL) return sign|0x7ff0000000000000UL;
+        return sign|0x7ff8000000000000UL|(frac<<29);
+    }
+    return sign|(((ulong)field+896UL)<<52)|(frac<<29);
+}
+
+// Convert directly, avoiding double rounding through binary32. Supports
+// (fraction width, exponent bias) = (23,127), (10,15), and (7,127).
+private static uint CsxxF64Narrow(ulong x, int width, int bias)
+{
+    uint inf=(uint)(bias*2+1)<<width;
+    uint sign=(uint)(x>>63)<<(width+(bias==15 ? 5 : 8));
+    ulong a=x&0x7fffffffffffffffUL;
+    if (a==0UL) return sign;
+    if (a>0x7ff0000000000000UL)
+    {
+        ulong payload=(a&0x000fffffffffffffUL)>>(52-width);
+        return sign|inf|(1U<<(width-1))|(uint)payload;
+    }
+    int e=CsxxF64Exp(a);
+    if (e>bias) return sign|inf;
+    if (e< -bias-width) return sign;
+    int cut=62-width;
+    if (e<1-bias) cut+=1-bias-e;
+    uint field=e<1-bias ? 0U : (uint)(e+bias-1)<<width;
+    return sign|(field+(uint)CsxxF64Nearest(CsxxF64Sig(a)<<10,cut));
+}
+
+private static float CsxxF64ToF32(ulong x)
+{
+    return __uint_as_float(CsxxF64Narrow(x,23,127));
+}
+
+private static ulong CsxxF64FromI64(long value)
+{
+    if (value>=0L) return CsxxF64Pack(0UL,(ulong)value,62);
+    return CsxxF64Pack(0x8000000000000000UL,0UL-(ulong)value,62);
+}
+
+// Unchecked CSharpX conversions truncate and saturate. Small integers
+// narrow only after the signed i32 conversion, as in reduced.hpp.
+private static ulong CsxxF64Integer(ulong x, int width, bool signedResult)
+{
+    ulong a=x&0x7fffffffffffffffUL;
+    bool negative=(x>>63)!=0UL;
+    if (a<0x3ff0000000000000UL || a>0x7ff0000000000000UL) return 0UL;
+    if (!signedResult && negative) return 0UL;
+    int e=CsxxF64Exp(a);
+    if (signedResult && e>=width-1)
+    {
+        ulong bound=1UL<<(width-1);
+        return negative ? 0UL-bound : bound-1UL;
+    }
+    if (e>=width) return 0xffffffffffffffffUL>>(64-width);
+    ulong m=CsxxF64Sig(a);
+    ulong value=e<52 ? m>>(52-e) : m<<(e-52);
+    return negative ? 0UL-value : value;
+}

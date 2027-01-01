@@ -114,6 +114,7 @@ def verify(compiler, clang, toolkit, arch, sdk, directory, name, source):
         "GpuGridAtomics": [r"atom\.[^\s]*cas\.", r"atom\.[^\s]*add\.f32"],
         "TorchMatmul": [r"bar\.sync", r"\.shared\s"],
         "GpuMatmul": [r"shfl\.sync\.bfly", r"bar\.sync", r"\.shared\s", r"fma\.rn\.f32"],
+        "Binary64": [r"add(?:\.rn)?\.f64", r"mul(?:\.rn)?\.f64", r"div\.rn\.f64"],
         "Fused": [r"fma\.rn\.f32"],
         "Math": [r"\.f64\b"],
     }
@@ -173,6 +174,8 @@ def main():
         inputs.append(("TileReal", ROOT / "tests/gpu/TileReal.csxx"))
         inputs.append(("DoubleBits", ROOT / "tests/gpu/DoubleBits.csxx"))
         inputs.append(("DoubleCasts", ROOT / "tests/gpu/DoubleCasts.csxx"))
+        inputs.append(("SoftDouble", ROOT / "tests/gpu/SoftDouble.csxx"))
+        inputs.append(("Binary64", ROOT / "tests/gpu/Binary64.csxx"))
         inputs.append(("TextureOps", ROOT / "tests/gpu/TextureOps.csxx"))
         inputs.append(("AivMath", ROOT / "tests/gpu/AivMath.csxx"))
         inputs.append(("Fused", ROOT / "tests/gpu/Fused.csxx"))

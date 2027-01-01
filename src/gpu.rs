@@ -9,6 +9,7 @@ mod handles;
 mod image;
 mod integer;
 mod records;
+mod soft64;
 mod sources;
 mod spaces;
 mod specialize;
@@ -120,6 +121,10 @@ impl CudaArch {
 }
 
 impl Backend {
+    fn soft64(self) -> bool {
+        matches!(self, Self::Ascend | Self::AscendA2)
+    }
+
     fn name(self) -> &'static str {
         match self {
             Self::Nvidia => "nvidia",
@@ -309,7 +314,7 @@ pub(crate) fn execute(options: Options) -> Result<ExitCode> {
     }
     let simt = backend != Backend::AscendA2;
     let sources = sources::Sources::read(&kernels, project.as_ref(), simt)?;
-    let mut module = check::check_units(&kernels, sources.units, simt, &specialize, &profile)?;
+    let mut module = check::check_units(&kernels, sources.units, backend, &specialize, &profile)?;
     if matches!(action, Action::Plan | Action::Mlir) {
         if action == Action::Plan {
             // Validate target-specific field types and actual launch signatures.

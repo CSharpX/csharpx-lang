@@ -1247,6 +1247,10 @@ fn ascend_ffi_checks_layout_status_codes_and_cleanup_on_failure() {
             fs::read_to_string("runtime/gpu/PortableTextures.csxx").unwrap(),
         ),
         (
+            "DriverInterop.csxx",
+            fs::read_to_string("runtime/gpu/DriverInterop.csxx").unwrap(),
+        ),
+        (
             "DeviceControl.csxx",
             fs::read_to_string("runtime/gpu/DeviceControl.csxx").unwrap(),
         ),
@@ -3058,6 +3062,16 @@ Console.WriteLine("Launch validation passed");
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
+fn driver_cuda_abi_preserves_query_status_and_foreign_notification_handle() {
+    mock_cuda_abi(
+        "cuda_driver.c",
+        "CudaDriver.csxx",
+        "CUDA driver ABI passed\n",
+    );
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
 fn device_cuda_abi_matches_large_structs_and_directional_peer_copies() {
     mock_cuda_abi(
         "cuda_devices.c",
@@ -3105,6 +3119,7 @@ fn mock_cuda_abi(shim: &str, probe: &str, message: &str) {
         "GraphUsers.csxx",
         "GraphMemory.csxx",
         "Textures.csxx",
+        "DriverInterop.csxx",
         "DeviceControl.csxx",
         "DeviceProperties.csxx",
         "Peers.csxx",

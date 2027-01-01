@@ -1163,6 +1163,16 @@ remain in effect. The CPU model and A2/A3 report `cudaErrorUnsupportedLimit`.
 CUDA-specific cache partition, shared bank, resource interop and
 RDMA controls return `cudaErrorNotSupported` outside NVIDIA.
 
+[DriverInterop.csxx](../runtime/gpu/DriverInterop.csxx) exposes the CUDA 12.6
+[driver entry point queries](https://docs.nvidia.com/cuda/archive/12.6.0/cuda-runtime-api/group__CUDART__DRIVER__ENTRY__POINT.html).
+Pass the base symbol name or a native UTF-8 pointer. Check the returned runtime
+status, `driverStatus` and `funcPtr` before using the requested driver ABI.
+`cudaGetExportTable` accepts a 16-byte UUID by reference. Driver exports and
+device notifications require NVIDIA. Notification callbacks must be native,
+with storage valid until unregistration. A local managed trampoline is rejected.
+The deprecated double conversion calls use CUDART on NVIDIA, retain binary64
+on CPU and report unsupported on Ascend.
+
 [Peers.csxx](../runtime/gpu/Peers.csxx) forwards
 [peer operations](https://docs.nvidia.com/cuda/archive/12.6.0/cuda-runtime-api/group__CUDART__PEER.html)
 to NVIDIA. For Ascend, select the source device, query the directional pair

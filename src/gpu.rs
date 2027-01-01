@@ -503,6 +503,10 @@ pub(crate) fn execute(options: Options) -> Result<ExitCode> {
             include_str!("../runtime/gpu/PortableTextures.csxx"),
         ),
         (
+            generated.join("DriverInterop.csxx"),
+            include_str!("../runtime/gpu/DriverInterop.csxx"),
+        ),
+        (
             generated.join("DeviceControl.csxx"),
             include_str!("../runtime/gpu/DeviceControl.csxx"),
         ),

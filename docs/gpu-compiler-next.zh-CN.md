@@ -2354,3 +2354,25 @@ python3 tools/verify_gpu_mlir.py target/release/csxx --backend ascend-a2
 [训练数值对照](../tools/verify_torchsharp.py)的 training、adaptive_steps、schedule_steps、
 moment_steps 和 lbfgs_steps 合计 423 个张量、1,599 个数值。宿主和 CPU 模拟的最大绝对误差
 分别为 3.16e-6 和 5.66e-7。
+
+## P0.42 动态入口查询有两个错误通道
+
+参照 [CUDA 12.6 查询](https://docs.nvidia.com/cuda/archive/12.6.0/cuda-runtime-api/group__CUDART__DRIVER__ENTRY__POINT.html)
+和[设备通知](https://docs.nvidia.com/cuda/archive/12.6.0/cuda-runtime-api/group__CUDART__DEVICE.html)。
+[DriverInterop](../runtime/gpu/DriverInterop.csxx) 用一个 CSharpX 入口接收字符串，另一个入口接收
+`nint`。编译器解析重载后必须只把外部声明降成 C 调用，包装层仍是普通托管函数。
+
+- LLVM 原型分别为 `i32(ptr,ptr,i64,ptr)` 和 `i32(ptr,ptr,i32,i64,ptr)`。
+  symbol 是以零终止的 UTF-8，托管字符串拒绝内嵌零，临时缓冲区在 finally 中释放。
+  funcPtr 的地址指向指针宽度可写槽，driverStatus 的地址指向 i32 槽。
+  低版本请求可能返回运行时成功、空指针和 `cudaDriverEntryPointVersionNotSufficent`，
+  保留头文件中的拼写。禁止按函数返回值消掉第二个 out 写入或把版本 0 当作未指定版本。
+- `cudaGetExportTable` 按引用接收 16 字节 UUID。设备通知条目的类型在偏移 0，
+  联合体 payload 在偏移 8，全长 16。通知可能从外部线程异步到达。
+  `Marshal.IsLocalDelegatePointer` 拒绝把仅适用于同步调用的本地 thunk 留给驱动。
+  若要支持托管通知，先增加独立注册对象、跨线程堆附着和强引用，然后用
+  `active / draining / retired` 三个状态封住注销期间的新回调。最后一次退出再回收根槽。
+  回调抛错时记录异常，不能跨越原生栈展开，也不能在回调内重入注册或注销。
+- [C 边界](../tests/gpu/cuda_driver.c)配合[调用方](../tests/gpu/CudaDriver.csxx)检查
+  64 位 flags、高位 userData、符号缺失、ABI 版本不足、非零返回码、嵌入零和双精度往返。
+  C 侧用真实 12.6 头文件编译，两种优化级别都通过。异步线程执行和厂商驱动仍需硬件验证。

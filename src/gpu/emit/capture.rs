@@ -32,6 +32,7 @@ impl Binding<'_> {
         out: &mut String,
         params: &[(Type, String)],
         aclnn: Option<(&str, bool)>,
+        images: &super::super::image::Uses,
     ) -> Result<()> {
         let Self {
             backend,
@@ -61,8 +62,18 @@ impl Binding<'_> {
         let decl = decl.join(", ");
         let mut original = fields.iter().map(|(_, n, _)| *n).collect::<Vec<_>>();
         original.insert(stream_index, "stream");
-        let original = original.join(", ");
         let portable = backend != Backend::Nvidia;
+        let mut original = original.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        if portable {
+            for index in images.keys() {
+                let arg = format!("v{index}");
+                let Some(slot) = original.iter_mut().find(|s| **s == arg) else {
+                    anyhow::bail!("missing scalar image parameter {index} for '{name}'");
+                };
+                *slot = format!("image{index}");
+            }
+        }
+        let original = original.join(", ");
         let invoke = format!("csxx_invoke_{id}");
         let native = if portable || trace {
             format!("csxx_ffi_{id}")
@@ -94,8 +105,37 @@ impl Binding<'_> {
         ensure!(slots <= 2048, "launch packet for '{name}' exceeds 16 KiB");
         writeln!(
             out,
-            "    private static unsafe int {invoke}({decl})\n    {{\n        int status = GpuGraphs.BeforeLaunch(stream, out bool capture);\n        if (status != 0) return status;\n        if (!capture) return {call};"
+            "    private static unsafe int {invoke}({decl})\n    {{\n        int status = GpuGraphs.BeforeLaunch(stream, out bool capture);\n        if (status != 0) return status;"
         )?;
+        if images.is_empty() {
+            writeln!(out, "        if (!capture) return {call};")?;
+        } else {
+            // Captured packets retain the public ID. A replay goes through
+            // this same wrapper, rechecking lifetime before it reads memory.
+            for index in images.keys() {
+                writeln!(out, "        ulong image{index} = 0UL;")?;
+            }
+            writeln!(out, "        try\n        {{")?;
+            for (index, image) in images {
+                writeln!(
+                    out,
+                    "            status = GpuImages.Bind(v{index}, {}, {}, {}, {}, out image{index});\n            if (status != 0) return status;",
+                    image.surface, image.rank, image.layered, image.kind
+                )?;
+            }
+            writeln!(
+                out,
+                "            if (!capture) return {call};\n        }}\n        finally\n        {{"
+            )?;
+            for (index, image) in images.iter().rev() {
+                writeln!(
+                    out,
+                    "            if (image{index} != 0UL) GpuImages.Unbind(v{index}, {});",
+                    image.surface
+                )?;
+            }
+            writeln!(out, "        }}")?;
+        }
         if !tile {
             writeln!(
                 out,

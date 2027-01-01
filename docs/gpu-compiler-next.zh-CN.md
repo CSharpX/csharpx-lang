@@ -2045,3 +2045,69 @@ python3 tools/verify_torchsharp.py "$(command -v csxx)" --backend cpu --device C
   --group regression_margin_losses --group reduced_losses --group logits
 python3 tools/verify_gpu_rows.py "$(command -v csxx)" --activation-only
 ```
+
+## P0.36 图像对象的类型、调用图和重放
+
+核函数示例见 [GpuTextures](../examples/GpuTextures/Kernels.csxx)。参照
+[CUDA 12.6 texture object](https://docs.nvidia.com/cuda/archive/12.6.0/cuda-runtime-api/group__CUDART__TEXTURE__OBJECT.html)、
+[surface object](https://docs.nvidia.com/cuda/archive/12.6.0/cuda-runtime-api/group__CUDART__SURFACE__OBJECT.html)
+和 [第 7.8、7.9 节的设备语义](https://docs.nvidia.com/cuda/archive/12.6.0/cuda-c-programming-guide/index.html#texture-functions)。
+单层和多层采样可用同一段代码。纹理、表面及对象描述符的布局不同，不能把句柄当成像素地址。
+
+### 已落地的编译链
+
+1. 在 [image.rs](../src/gpu/image.rs) 的 `declare` 生成设备声明。`templates` 只克隆
+   编译器自己注入的声明。读替换返回类型，写替换第 0 个形参，`T` 必须是 unmanaged。
+   清除克隆的 P/Invoke 属性，特化结束后用 `<gpu>` 文件和行列恢复 intrinsic 标识。
+   普通用户的 `extern T F<T>` 仍按主机 FFI 规则拒绝。这样 `tex2D<int>` 和
+   `tex2D<float>` 不会抢同一个链接器签名。后续如果把这些标识放到 HIR 的
+   `IntrinsicId`，要同时修改 AST 克隆、泛型缓存和反序列化版本号。
+2. `check_calls` 已按被调方在前排序。`collect` 按这个顺序从设备函数向入口传播
+   `input → (surface,rank,layered,kind,read,write)`。读句柄在第 0 个实参，写在第 1 个。
+   每次调用只接受 `Load(parameter)` 且形参是 `ulong`。要求类型描述完全相同后，
+   读写位分别取并集。再检查该参数的 Load 和 Address 次数，扣除全部作为句柄的调用，
+   有剩余就诊断。比如 `t+1UL`、`t=0UL` 和同一参数既读纹理又写表面都应在编译期失败。
+   这是为了阻止替换后的设备描述符地址逃逸到用户缓冲区。`uniform.rs` 保守地把读取
+   结果当成可能随线程变化的值，避免错误放行被条件控制的同步。
+3. `gpu plan` 在 `launch_abi.Read.images` 公开源参数序号、读写集合、维数、分层、
+   元素结果类型和 X 单位。`rank=0` 专用于线性 `tex1Dfetch`。表面 X 是字节，
+   三维纹理取样按 sampler 决定是否归一化。图像句柄的源 ABI、打包和图捕获仍占
+   8 字节。NVIDIA 的入口直接调用 CUDA 设备 intrinsic，含 boundary 的重载必须显式
+   转换为 `cudaSurfaceBoundaryMode`。可在 PTX 检查 `suld`、`sust`、`tex.level`。
+4. CPU 和昇腾的 [capture.rs](../src/gpu/emit/capture.rs) 在真正提交前逐个
+   `Bind`。在同一个 `try/finally` 中逆序取消成功的绑定，兼顾中间参数失败、底层
+   提交失败和正常返回。可编辑图捕获的是原始对象 ID，每次重放重新查表。销毁再创建
+   同样的 texture 后，旧图不能误用新对象。CANN 原生 RI 捕获的指针依赖需要调用者
+   保活到最后一次执行。`Destroy` 标记 Closing 后解锁、同步、释放描述符，失败恢复
+   Closing，成功才释放父数组引用。同步期间不能占有注册表的锁。
+5. [PortableTextures.csxx](../runtime/gpu/PortableTextures.csxx) 向
+   [image.hpp](../runtime/gpu/image.hpp) 传递 104 字节的定长记录。GM 中的
+   `address/pitch` 位于 0/8，`width` 在 16，`xMode` 在 40，`firstLevel` 在 60，
+   `bias` 在 84，`readMode` 在 100。变更字段时同步做 `offsetof` 和
+   `sizeof` 检查，避免只验证尾部补齐。不同 mip 起点按 128 字节向上取整，空间各维
+   减半，层数固定。线性过滤先减 0.5 再向下取整，权重保留 8 位小数，软件路径的
+   中点朝上舍入需和设备实测比较。整数 32 位不按归一化浮点处理。A2/A3 的
+   `BlockWrite` 所保护的 GM 范围无法涵盖隐藏的 surface 写，故拒绝和块搬运混用。
+
+### 还需编译器作者接主线的部分
+
+- 若要支持 `ulong copy = t` 或 `Select(a,b)`，在 SSA 上为每个句柄维护来源集合。
+  Load、单赋值、Phi 和纯选择取并集，转整数算术、取地址、写入普通内存或跨 ABI
+  逃逸直接报错。各来源必须在作用域内完成绑定，条件有副作用时只求值一次。
+  图参数更新时按源参数次序重新验证，不能把绑定后的地址写回图的参数包。
+- 支持 RGBA 需要明确 `component_count`、`storage_bits`、`result_scalar` 和
+  `normalized` 四个属性。先让 `float2/float4/int2/int4/uint2/uint4` 的值结构
+  通过就地构造、按值返回、字段拆包测试。NVIDIA 侧用内建返回类型再拆字段，
+  AIV 按分量加载并保留 GM 地址空间，插值逐分量执行。不能凭总字节数区分
+  `RGBA8` 与 `R32`。目前两者误配会在 launch 前报错。立方体、各向异性、
+  sRGB、稀疏驻留返回值和梯度采样也未覆盖。
+- 真机验收要加相邻线程写同一缓存行、负坐标与中点、mip 边界、跨流延迟销毁、
+  图重放、越界 trap 和执行后错误查询。Host 模型可检查地址空间、算术和错误码，
+  不验证设备缓存可见性、CANN 对 `__builtin_trap` 的支持或纹理单元的舍入。
+
+```sh
+cargo test --test gpu texture_ ascend_ffi
+csxx gpu plan examples/GpuTextures --backend ascend-a2
+python3 tools/verify_gpu_images.py target/release/csxx
+csxx gpu run examples/GpuTextures --backend cpu --release
+```

@@ -44,7 +44,7 @@ internal static unsafe class GpuArrays
     }
     private static void Leave() => Interlocked.Exchange(ref gate, 0);
 
-    private static int ElementBytes(cudaChannelFormatDesc d, out ulong bytes)
+    internal static int ElementBytes(cudaChannelFormatDesc d, out ulong bytes)
     {
         bytes = 0UL;
         if (d.f < 0 || d.f == cudaChannelFormatKindNone || d.f > cudaChannelFormatKindUnsignedBlockCompressed7SRGB)

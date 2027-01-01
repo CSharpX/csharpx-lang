@@ -168,7 +168,12 @@ impl Analysis<'_> {
                 match symbol {
                     None => self.results[*id],
                     Some(_) if sync.block => false, // a block vote returns a uniform value
-                    Some(name) => sync.warp || name.starts_with("gpu_atomic_") || varying,
+                    Some(name) => {
+                        sync.warp
+                            || name.starts_with("gpu_atomic_")
+                            || name.starts_with("gpu_image_")
+                            || varying
+                    }
                 }
             }
             _ => true, // unsupported expressions are diagnosed during emission

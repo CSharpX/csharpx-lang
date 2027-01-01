@@ -7,7 +7,7 @@
 
 | 所属类型 | 参照方法名 | 已同名 | 缺少 | 至少一个签名匹配 |
 |---|---:|---:|---:|---:|
-| `Cuda` | 303 | 247 | 56 | — |
+| `Cuda` | 303 | 255 | 48 | — |
 | `DisposeScope` | 9 | 9 | 0 | 9 |
 | `LifetimeStatistics` | 2 | 2 | 0 | 2 |
 | `ModuleExtensionMethods` | 15 | 13 | 2 | 13 |
@@ -30,16 +30,17 @@
 
 ## `Cuda`
 
-### 已同名（247）
+### 已同名（255）
 
-- `cudaArrayGetInfo`、`cudaArrayGetMemoryRequirements`、`cudaArrayGetPlane`、`cudaArrayGetSparseProperties`、`cudaChooseDevice`、`cudaCreateChannelDesc`、`cudaCtxResetPersistingL2Cache`、`cudaDeviceCanAccessPeer`
-- `cudaDeviceDisablePeerAccess`、`cudaDeviceEnablePeerAccess`、`cudaDeviceFlushGPUDirectRDMAWrites`、`cudaDeviceGetAttribute`、`cudaDeviceGetByPCIBusId`、`cudaDeviceGetCacheConfig`、`cudaDeviceGetDefaultMemPool`、`cudaDeviceGetGraphMemAttribute`
-- `cudaDeviceGetLimit`、`cudaDeviceGetMemPool`、`cudaDeviceGetNvSciSyncAttributes`、`cudaDeviceGetP2PAttribute`、`cudaDeviceGetPCIBusId`、`cudaDeviceGetSharedMemConfig`、`cudaDeviceGetStreamPriorityRange`、`cudaDeviceGetTexture1DLinearMaxWidth`
-- `cudaDeviceGraphMemTrim`、`cudaDeviceReset`、`cudaDeviceSetCacheConfig`、`cudaDeviceSetGraphMemAttribute`、`cudaDeviceSetLimit`、`cudaDeviceSetMemPool`、`cudaDeviceSetSharedMemConfig`、`cudaDeviceSynchronize`
-- `cudaDriverGetVersion`、`cudaEventCreate`、`cudaEventCreateWithFlags`、`cudaEventDestroy`、`cudaEventElapsedTime`、`cudaEventQuery`、`cudaEventRecord`、`cudaEventRecordWithFlags`
-- `cudaEventSynchronize`、`cudaFree`、`cudaFreeArray`、`cudaFreeAsync`、`cudaFreeHost`、`cudaFreeMipmappedArray`、`cudaFuncGetAttributes`、`cudaFuncGetName`
-- `cudaFuncGetParamInfo`、`cudaFuncSetAttribute`、`cudaFuncSetCacheConfig`、`cudaFuncSetSharedMemConfig`、`cudaGetChannelDesc`、`cudaGetDevice`、`cudaGetDeviceCount`、`cudaGetDeviceFlags`
-- `cudaGetDeviceProperties`、`cudaGetErrorName`、`cudaGetErrorString`、`cudaGetFuncBySymbol`、`cudaGetKernel`、`cudaGetLastError`、`cudaGetMipmappedArrayLevel`、`cudaGraphAddChildGraphNode`
+- `cudaArrayGetInfo`、`cudaArrayGetMemoryRequirements`、`cudaArrayGetPlane`、`cudaArrayGetSparseProperties`、`cudaChooseDevice`、`cudaCreateChannelDesc`、`cudaCreateSurfaceObject`、`cudaCreateTextureObject`
+- `cudaCtxResetPersistingL2Cache`、`cudaDestroySurfaceObject`、`cudaDestroyTextureObject`、`cudaDeviceCanAccessPeer`、`cudaDeviceDisablePeerAccess`、`cudaDeviceEnablePeerAccess`、`cudaDeviceFlushGPUDirectRDMAWrites`、`cudaDeviceGetAttribute`
+- `cudaDeviceGetByPCIBusId`、`cudaDeviceGetCacheConfig`、`cudaDeviceGetDefaultMemPool`、`cudaDeviceGetGraphMemAttribute`、`cudaDeviceGetLimit`、`cudaDeviceGetMemPool`、`cudaDeviceGetNvSciSyncAttributes`、`cudaDeviceGetP2PAttribute`
+- `cudaDeviceGetPCIBusId`、`cudaDeviceGetSharedMemConfig`、`cudaDeviceGetStreamPriorityRange`、`cudaDeviceGetTexture1DLinearMaxWidth`、`cudaDeviceGraphMemTrim`、`cudaDeviceReset`、`cudaDeviceSetCacheConfig`、`cudaDeviceSetGraphMemAttribute`
+- `cudaDeviceSetLimit`、`cudaDeviceSetMemPool`、`cudaDeviceSetSharedMemConfig`、`cudaDeviceSynchronize`、`cudaDriverGetVersion`、`cudaEventCreate`、`cudaEventCreateWithFlags`、`cudaEventDestroy`
+- `cudaEventElapsedTime`、`cudaEventQuery`、`cudaEventRecord`、`cudaEventRecordWithFlags`、`cudaEventSynchronize`、`cudaFree`、`cudaFreeArray`、`cudaFreeAsync`
+- `cudaFreeHost`、`cudaFreeMipmappedArray`、`cudaFuncGetAttributes`、`cudaFuncGetName`、`cudaFuncGetParamInfo`、`cudaFuncSetAttribute`、`cudaFuncSetCacheConfig`、`cudaFuncSetSharedMemConfig`
+- `cudaGetChannelDesc`、`cudaGetDevice`、`cudaGetDeviceCount`、`cudaGetDeviceFlags`、`cudaGetDeviceProperties`、`cudaGetErrorName`、`cudaGetErrorString`、`cudaGetFuncBySymbol`
+- `cudaGetKernel`、`cudaGetLastError`、`cudaGetMipmappedArrayLevel`、`cudaGetSurfaceObjectResourceDesc`、`cudaGetTextureObjectResourceDesc`、`cudaGetTextureObjectResourceViewDesc`、`cudaGetTextureObjectTextureDesc`、`cudaGraphAddChildGraphNode`
 - `cudaGraphAddDependencies`、`cudaGraphAddDependencies_v2`、`cudaGraphAddEmptyNode`、`cudaGraphAddEventRecordNode`、`cudaGraphAddEventWaitNode`、`cudaGraphAddHostNode`、`cudaGraphAddKernelNode`、`cudaGraphAddMemAllocNode`
 - `cudaGraphAddMemFreeNode`、`cudaGraphAddMemcpyNode`、`cudaGraphAddMemcpyNode1D`、`cudaGraphAddMemsetNode`、`cudaGraphAddNode`、`cudaGraphAddNode_v2`、`cudaGraphChildGraphNodeGetGraph`、`cudaGraphClone`
 - `cudaGraphCreate`、`cudaGraphDebugDotPrint`、`cudaGraphDestroy`、`cudaGraphDestroyNode`、`cudaGraphEventRecordNodeGetEvent`、`cudaGraphEventRecordNodeSetEvent`、`cudaGraphEventWaitNodeGetEvent`、`cudaGraphEventWaitNodeSetEvent`
@@ -64,11 +65,10 @@
 - `cudaStreamSetAttribute`、`cudaStreamSynchronize`、`cudaStreamUpdateCaptureDependencies`、`cudaStreamUpdateCaptureDependencies_v2`、`cudaStreamWaitEvent`、`cudaThreadExchangeStreamCaptureMode`、`cudaThreadExit`、`cudaThreadGetCacheConfig`
 - `cudaThreadGetLimit`、`cudaThreadSetCacheConfig`、`cudaThreadSetLimit`、`cudaThreadSynchronize`、`cudaUserObjectCreate`、`cudaUserObjectRelease`、`cudaUserObjectRetain`
 
-### 缺少（56）
+### 缺少（48）
 
-- `cudaCreateSurfaceObject`、`cudaCreateTextureObject`、`cudaDestroyExternalMemory`、`cudaDestroyExternalSemaphore`、`cudaDestroySurfaceObject`、`cudaDestroyTextureObject`、`cudaDeviceRegisterAsyncNotification`、`cudaDeviceUnregisterAsyncNotification`
-- `cudaExternalMemoryGetMappedBuffer`、`cudaExternalMemoryGetMappedMipmappedArray`、`cudaGetDriverEntryPoint`、`cudaGetDriverEntryPointByVersion`、`cudaGetExportTable`、`cudaGetSurfaceObjectResourceDesc`、`cudaGetSymbolAddress`、`cudaGetSymbolSize`
-- `cudaGetTextureObjectResourceDesc`、`cudaGetTextureObjectResourceViewDesc`、`cudaGetTextureObjectTextureDesc`、`cudaGraphAddExternalSemaphoresSignalNode`、`cudaGraphAddExternalSemaphoresWaitNode`、`cudaGraphAddMemcpyNodeFromSymbol`、`cudaGraphAddMemcpyNodeToSymbol`、`cudaGraphConditionalHandleCreate`
+- `cudaDestroyExternalMemory`、`cudaDestroyExternalSemaphore`、`cudaDeviceRegisterAsyncNotification`、`cudaDeviceUnregisterAsyncNotification`、`cudaExternalMemoryGetMappedBuffer`、`cudaExternalMemoryGetMappedMipmappedArray`、`cudaGetDriverEntryPoint`、`cudaGetDriverEntryPointByVersion`
+- `cudaGetExportTable`、`cudaGetSymbolAddress`、`cudaGetSymbolSize`、`cudaGraphAddExternalSemaphoresSignalNode`、`cudaGraphAddExternalSemaphoresWaitNode`、`cudaGraphAddMemcpyNodeFromSymbol`、`cudaGraphAddMemcpyNodeToSymbol`、`cudaGraphConditionalHandleCreate`
 - `cudaGraphExecExternalSemaphoresSignalNodeSetParams`、`cudaGraphExecExternalSemaphoresWaitNodeSetParams`、`cudaGraphExecMemcpyNodeSetParamsFromSymbol`、`cudaGraphExecMemcpyNodeSetParamsToSymbol`、`cudaGraphExternalSemaphoresSignalNodeGetParams`、`cudaGraphExternalSemaphoresSignalNodeSetParams`、`cudaGraphExternalSemaphoresWaitNodeGetParams`、`cudaGraphExternalSemaphoresWaitNodeSetParams`
 - `cudaGraphMemcpyNodeSetParamsFromSymbol`、`cudaGraphMemcpyNodeSetParamsToSymbol`、`cudaGraphicsMapResources`、`cudaGraphicsResourceGetMappedMipmappedArray`、`cudaGraphicsResourceGetMappedPointer`、`cudaGraphicsResourceSetMapFlags`、`cudaGraphicsSubResourceGetMappedArray`、`cudaGraphicsUnmapResources`
 - `cudaGraphicsUnregisterResource`、`cudaImportExternalMemory`、`cudaImportExternalSemaphore`、`cudaIpcCloseMemHandle`、`cudaIpcGetEventHandle`、`cudaIpcGetMemHandle`、`cudaIpcOpenEventHandle`、`cudaIpcOpenMemHandle`

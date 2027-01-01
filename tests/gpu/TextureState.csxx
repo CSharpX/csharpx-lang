@@ -1,0 +1,162 @@
+using System;
+using static Cuda;
+
+Check(cudaInit(0));
+unsafe
+{
+    ImageLayout layout = default;
+    long start = (long)(nint)(&layout);
+    if (sizeof(ImageLayout)!=104 || (long)(nint)(&layout.ModeX)-start!=40 ||
+        (long)(nint)(&layout.FirstLevel)-start!=60 || (long)(nint)(&layout.Bias)-start!=84 ||
+        (long)(nint)(&layout.ReadMode)-start!=100) throw new Exception("Image descriptor layout");
+}
+var fp = cudaCreateChannelDesc(32,0,0,0,cudaChannelFormatKindFloat);
+var si = cudaCreateChannelDesc(32,0,0,0,cudaChannelFormatKindSigned);
+Check(cudaGetDeviceProperties(out cudaDeviceProp props,0));
+Check(cudaDeviceGetTexture1DLinearMaxWidth(out ulong limit,ref si,0));
+if (props.textureAlignment < 4UL || limit != (ulong)props.maxTexture1DLinear)
+    throw new Exception("Texture limits");
+cudaTextureDesc t = default;
+cudaResourceDesc r = default;
+Check(cudaMallocArray(out nint image,fp,4UL,3UL));
+r.resType = cudaResourceTypeArray;
+r.res.array.array = image;
+if (cudaCreateSurfaceObject(out ulong bad,r)!=cudaErrorInvalidValue || bad != 0UL)
+    throw new Exception("Surface flag");
+Check(cudaCreateTextureObject(out ulong point,r,t));
+if (cudaGetTextureObjectResourceViewDesc(out _,point)!=cudaErrorInvalidValue ||
+    cudaGetSurfaceObjectResourceDesc(out _,point)!=cudaErrorInvalidResourceHandle ||
+    cudaDestroySurfaceObject(point)!=cudaErrorInvalidResourceHandle ||
+    cudaFreeArray(image)!=cudaErrorNotReady)
+    throw new Exception("Handle type or expired backing");
+Check(cudaGetTextureObjectTextureDesc(out cudaTextureDesc clip,point));
+unsafe
+{
+    if (clip.addressMode[0]!=cudaAddressModeClamp || clip.maxAnisotropy!=1U) throw new Exception("Clamp");
+}
+Check(cudaDestroyTextureObject(point));
+if (cudaDestroyTextureObject(point)!=cudaErrorInvalidResourceHandle ||
+    cudaGetTextureObjectTextureDesc(out _,point)!=cudaErrorInvalidResourceHandle)
+    throw new Exception("Stale descriptor");
+Check(cudaFreeArray(image));
+if (cudaCreateTextureObject(out bad,r,t)!=cudaErrorInvalidResourceHandle || bad!=0UL)
+    throw new Exception("Stale array");
+
+Check(cudaMallocMipmappedArray(out nint mip,fp,make_cudaExtent(8UL,4UL,0UL),3U));
+r.resType = cudaResourceTypeMipmappedArray;
+r.res.mipmap.mipmap = mip;
+if (cudaCreateTextureObject(out bad,r,t)!=cudaErrorInvalidValue) throw new Exception("Unnormalized mip chain");
+t.normalizedCoords = 1;
+var view = new cudaResourceViewDesc { format=cudaResViewFormatFloat1, width=8UL, height=4UL,
+                                      firstMipmapLevel=1U, lastMipmapLevel=3U };
+if (cudaCreateTextureObject(out bad,r,t,view)!=cudaErrorInvalidValue) throw new Exception("Mipmap range");
+view.lastMipmapLevel=2U;
+view.format=cudaResViewFormatFloat2;
+if (cudaCreateTextureObject(out bad,r,t,view)!=cudaErrorInvalidChannelDescriptor)
+    throw new Exception("View format width");
+view.format=cudaResViewFormatFloat1;
+Check(cudaCreateTextureObject(out ulong chain,r,t,view));
+if (cudaFreeMipmappedArray(mip)!=cudaErrorNotReady) throw new Exception("Chain released");
+Check(cudaDestroyTextureObject(chain));
+Check(cudaFreeMipmappedArray(mip));
+Check(cudaMallocMipmappedArray(out nint integers,si,make_cudaExtent(8UL,0UL,0UL),3U));
+r.res.mipmap.mipmap=integers;
+t.mipmapFilterMode=cudaFilterModeLinear;
+if (cudaCreateTextureObject(out bad,r,t)!=cudaErrorInvalidValue)
+    throw new Exception("Integer mip interpolation");
+Check(cudaFreeMipmappedArray(integers));
+
+Check(cudaMalloc(out nint data,128UL));
+Check(cudaMallocHost(out nint host,128UL));
+t = default;
+r = default;
+r.resType = cudaResourceTypePitch2D;
+r.res.pitch2D.devPtr = data;
+r.res.pitch2D.desc = fp;
+r.res.pitch2D.width = 4UL;
+r.res.pitch2D.height = 3UL;
+r.res.pitch2D.pitchInBytes = 12UL;
+if (cudaCreateTextureObject(out bad,r,t)!=cudaErrorInvalidPitchValue) throw new Exception("Short pitch");
+r.res.pitch2D.pitchInBytes = 64UL;
+if (cudaCreateTextureObject(out bad,r,t)!=cudaErrorInvalidValue) throw new Exception("Span");
+r.res.pitch2D.pitchInBytes = 32UL;
+Check(cudaCreateTextureObject(out ulong pitch,r,t));
+if (Kernels.Fetch(1,1,pitch,data)!=cudaErrorInvalidValue ||
+    cudaFree(data)!=cudaErrorNotReady) throw new Exception("Rank or linear lifetime");
+Check(cudaDestroyTextureObject(pitch));
+r = default;
+r.resType = cudaResourceTypeLinear;
+r.res.linear.desc = si;
+r.res.linear.sizeInBytes = 32UL;
+r.res.linear.devPtr = host;
+if (cudaCreateTextureObject(out bad,r,t)!=cudaErrorInvalidValue) throw new Exception("Host address");
+r.res.linear.devPtr = new IntPtr(data.ToInt64()+1L);
+if (cudaCreateTextureObject(out bad,r,t)!=cudaErrorInvalidValue) throw new Exception("Alignment");
+r.res.linear.devPtr = data;
+r.res.linear.sizeInBytes = 31UL;
+if (cudaCreateTextureObject(out bad,r,t)!=cudaErrorInvalidValue) throw new Exception("Fractional elements");
+r.res.linear.sizeInBytes = 32UL;
+if (cudaCreateTextureObject(out bad,r,t,view)!=cudaErrorInvalidValue) throw new Exception("Linear view");
+r.res.linear.desc = fp;
+Check(cudaCreateTextureObject(out ulong wrong,r,t));
+if (Kernels.Fetch(1,1,wrong,data)!=cudaErrorInvalidChannelDescriptor)
+    throw new Exception("Typed fetch");
+Check(cudaDestroyTextureObject(wrong));
+r.res.linear.desc = si;
+Check(cudaCreateTextureObject(out ulong tex,r,t));
+Check(cudaStreamCreate(out nint stream));
+nint dst = new IntPtr(data.ToInt64()+64L);
+Check(cudaMemset(data,7,32UL));
+Check(Kernels.Fetch(1,9,tex,dst));
+Check(cudaMemcpy(host,dst,36UL,cudaMemcpyDeviceToHost));
+unsafe
+{
+    if (((int*)host)[8]!=0x07070707) throw new Exception("Linear clamp");
+}
+t.addressMode[0]=cudaAddressModeBorder;
+Check(cudaCreateTextureObject(out ulong bordered,r,t));
+Check(Kernels.Fetch(1,9,bordered,dst));
+Check(cudaMemcpy(host,dst,36UL,cudaMemcpyDeviceToHost));
+unsafe
+{
+    if (((int*)host)[8]!=0) throw new Exception("Linear border");
+}
+Check(cudaDestroyTextureObject(bordered));
+Check(cudaStreamBeginCapture(stream,cudaStreamCaptureModeThreadLocal));
+Check(Kernels.Fetch(1,8,tex,dst,stream));
+Check(cudaStreamEndCapture(stream,out nint graph));
+Check(cudaGraphInstantiate(out nint exec,graph));
+Check(cudaGraphDestroy(graph));
+Check(cudaMemset(data,3,32UL));
+Check(cudaGraphLaunch(exec,stream));
+Check(cudaStreamSynchronize(stream));
+Check(cudaMemcpy(host,dst,32UL,cudaMemcpyDeviceToHost));
+unsafe
+{
+    if (((int*)host)[7]!=0x03030303) throw new Exception("Graph texture result");
+}
+Check(cudaDestroyTextureObject(tex));
+Check(cudaCreateTextureObject(out ulong next,r,t));
+if (next == tex || Kernels.Fetch(1,8,tex,dst)!=cudaErrorInvalidResourceHandle ||
+    cudaGraphLaunch(exec,stream)!=cudaErrorInvalidResourceHandle)
+    throw new Exception("A stale graph read a recycled descriptor");
+Check(cudaGraphExecDestroy(exec));
+Check(cudaStreamDestroy(stream));
+Check(cudaDestroyTextureObject(next));
+Check(cudaFree(data));
+Check(cudaFreeHost(host));
+
+Check(cudaMallocArray(out nint active,fp,4UL,3UL,cudaArraySurfaceLoadStore));
+r = default;
+r.res.array.array = active;
+Check(cudaCreateSurfaceObject(out ulong surface,r));
+Check(cudaCreateTextureObject(out ulong alive,r,t));
+Check(cudaMalloc(out nint temp,32UL));
+if (Kernels.Read(1,1,surface,alive,point,temp)!=cudaErrorInvalidResourceHandle)
+    throw new Exception("Partially acquired handles");
+Check(cudaFree(temp));
+Check(cudaShutdown(0));
+if (cudaGetSurfaceObjectResourceDesc(out _,surface)!=cudaErrorInvalidResourceHandle ||
+    cudaGetTextureObjectResourceDesc(out _,alive)!=cudaErrorInvalidResourceHandle)
+    throw new Exception("Shutdown left a stale descriptor");
+Console.WriteLine("Texture state passed");

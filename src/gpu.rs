@@ -4,6 +4,7 @@ mod blocks;
 mod check;
 mod effects;
 mod emit;
+mod image;
 mod records;
 mod spaces;
 mod specialize;
@@ -492,6 +493,14 @@ pub(crate) fn execute(options: Options) -> Result<ExitCode> {
         (
             generated.join("GraphMemory.csxx"),
             include_str!("../runtime/gpu/GraphMemory.csxx"),
+        ),
+        (
+            generated.join("Textures.csxx"),
+            include_str!("../runtime/gpu/Textures.csxx"),
+        ),
+        (
+            generated.join("PortableTextures.csxx"),
+            include_str!("../runtime/gpu/PortableTextures.csxx"),
         ),
         (
             generated.join("DeviceControl.csxx"),

@@ -22,6 +22,7 @@ pub(super) struct Module {
     pub spaces: Vec<super::spaces::Signature>,
     pub tiles: std::collections::BTreeMap<usize, super::tile::Plan>,
     pub blocks: std::collections::BTreeMap<usize, super::blocks::Plan>,
+    pub images: Vec<super::image::Uses>,
 }
 
 // Parse declarations separately so source locations are unchanged and user code
@@ -31,6 +32,9 @@ const PRELUDE: &str = r#"
 using System.Runtime.InteropServices;
 static unsafe class Kernels {
     const int warpSize = 32;
+    const int cudaBoundaryModeZero = 0;
+    const int cudaBoundaryModeClamp = 1;
+    const int cudaBoundaryModeTrap = 2;
     [DllImport("__Internal", EntryPoint = "gpu_tile_load")]
     static extern float TileLoad(float* source);
     [DllImport("__Internal", EntryPoint = "gpu_tile_store")]
@@ -232,6 +236,7 @@ const MATH: &[(&str, &str)] = &[
 fn prelude() -> Result<String> {
     let mut decls = String::new();
     super::blocks::declare(&mut decls)?;
+    super::image::declare(&mut decls)?;
     super::warp::declare(&mut decls)?;
     for (code, result, name, input) in [
         ("f32_f16", "System.Half", "__float2half", "float"),
@@ -501,13 +506,17 @@ pub(super) fn check(
     let mut builtins = parser::parse_uncached_with_defines(Path::new("<gpu>"), &prelude()?, &[])?;
     let mut classes = builtins.remove(0).classes;
     let builtins = classes.remove(0);
-    let intrinsics = builtins.methods;
+    let mut intrinsics = builtins.methods;
+    let image_intrinsics = super::image::templates(&mut intrinsics);
     let generic = super::specialize::close(&mut files[0].classes[0], requested, &intrinsics)?;
     let record_names = super::records::names(&files[0].structs)?;
     let entries = declarations(&files[0].classes[0])?;
-    if simt {
-        files[0].classes[0].fields.extend(builtins.fields);
-    }
+    files[0].classes[0].fields.extend(
+        builtins
+            .fields
+            .into_iter()
+            .filter(|p| simt || p.name != "warpSize"),
+    );
     files[0].classes[0].methods.extend(intrinsics);
     files[0].classes.extend(classes);
     let class_count = files[0].classes.len();
@@ -527,8 +536,10 @@ pub(super) fn check(
     }
     let mut program =
         generics::check_with_profile(files, sema::Mode::Library, MemoryProfile::Freestanding)?;
+    super::image::resolve(&mut program, &image_intrinsics);
     let records = super::records::Records::bind(&mut program, &record_names)?;
     let mut summary = check_calls(&mut program, &entries)?;
+    let images = super::image::collect(&mut program, &summary.order)?;
     let spaces = if summary.private && !simt {
         super::spaces::infer(&mut program, &entries, &summary.order)?
     } else {
@@ -554,6 +565,12 @@ pub(super) fn check(
                 .scalar(sync.aiv_advanced)
                 .with_context(|| format!("cannot size scalar kernel {name}"))?;
             if let Some(plan) = blocks.get(&id) {
+                // AIV block staging owns the declared pointer spans. A surface
+                // write bypasses that staging and could race on the same GM line.
+                ensure!(
+                    !images[id].values().any(|image| image.write),
+                    "{name}: surface writes require a separate entry without A2/A3 block staging"
+                );
                 plan.check_scratch(*sync)?;
             }
         }
@@ -574,6 +591,7 @@ pub(super) fn check(
         program,
         records,
         symbols,
+        images,
         generic,
         entries,
         barriers: summary.barriers,

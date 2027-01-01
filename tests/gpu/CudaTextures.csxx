@@ -1,0 +1,45 @@
+using System;
+using static Cuda;
+
+unsafe
+{
+    cudaResourceDesc resource = default;
+    resource.resType = cudaResourceTypePitch2D;
+    resource.res.pitch2D.devPtr = new IntPtr(0x100000041L);
+    resource.res.pitch2D.desc = cudaCreateChannelDesc(32,0,0,0,cudaChannelFormatKindFloat);
+    resource.res.pitch2D.width = 35UL;
+    resource.res.pitch2D.height = 51UL;
+    resource.res.pitch2D.pitchInBytes = 0x400000020UL;
+    cudaTextureDesc texture = default;
+    texture.addressMode[2] = cudaAddressModeBorder;
+    texture.borderColor[3] = -.25f;
+    texture.maxAnisotropy = 11U;
+    texture.normalizedCoords = 1;
+    texture.mipmapLevelBias = .125f;
+    texture.seamlessCubemap = 1;
+    Check(cudaCreateTextureObject(out ulong t,resource,texture));
+    Check(cudaGetTextureObjectResourceDesc(out cudaResourceDesc copy,t));
+    Check(cudaGetTextureObjectTextureDesc(out cudaTextureDesc sampler,t));
+    if (t != 0xf1234567fedcba09UL || copy.res.pitch2D.pitchInBytes != 0x400000020UL ||
+        sampler.borderColor[3] != -.25f || sampler.maxAnisotropy != 11U)
+        throw new Exception("Texture ABI");
+    Check(cudaDestroyTextureObject(t));
+    resource = default;
+    resource.resType = cudaResourceTypeMipmappedArray;
+    resource.res.mipmap.mipmap = new IntPtr(0x100000025L);
+    var v = new cudaResourceViewDesc { format=cudaResViewFormatFloat1, width=0x200000001UL,
+        height=32UL, depth=5UL, firstMipmapLevel=2U, lastLayer=4U };
+    Check(cudaCreateTextureObject(out t,ref resource,ref texture,ref v));
+    Check(cudaGetTextureObjectResourceViewDesc(out cudaResourceViewDesc view,t));
+    if (view.width != 0x200000001UL || view.firstMipmapLevel != 2U || view.lastLayer != 4U)
+        throw new Exception("View ABI");
+    Check(cudaDestroyTextureObject(t));
+    resource.resType = cudaResourceTypeArray;
+    resource.res.array.array = new IntPtr(0x100000043L);
+    Check(cudaCreateSurfaceObject(out ulong surface,resource));
+    Check(cudaGetSurfaceObjectResourceDesc(out copy,surface));
+    if (surface != 0x8abcdef132654980UL || copy.res.array.array != resource.res.array.array)
+        throw new Exception("Surface ABI");
+    Check(cudaDestroySurfaceObject(surface));
+}
+Console.WriteLine("CUDA texture ABI passed");

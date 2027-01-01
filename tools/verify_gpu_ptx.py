@@ -9,7 +9,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 EXAMPLES = ("GpuVectorAdd", "GpuBlocks", "GpuTile", "GpuReduction", "GpuAtomics", "GpuPitch", "GpuGeneric", "GpuMixed", "GpuStreams",
             "GpuCollectives", "GpuPrecision", "GpuVolume", "GpuMatmul", "GpuDevices", "GpuMemory", "GpuManaged",
-            "GpuScratch", "GpuDescriptors", "GpuGraph", "GpuGraphMemory", "GpuCapture", "GpuPools", "GpuHost", "GpuArrays", "GpuLaunch", "GpuDag", "TorchMatmul")
+            "GpuScratch", "GpuDescriptors", "GpuGraph", "GpuGraphMemory", "GpuCapture", "GpuPools", "GpuHost", "GpuArrays", "GpuTextures", "GpuLaunch", "GpuDag", "TorchMatmul")
 
 # Cover intrinsics with runtime inputs to keep constant folding from dropping
 # the calls before device lowering. Also exercise pointer and bool arguments.
@@ -89,6 +89,10 @@ def verify(compiler, clang, toolkit, arch, sdk, directory, name, source):
         if widths != ["64", "8", "8", "16", "32", "64", "16"]:
             raise RuntimeError(f"Unexpected parameter widths: {widths}")
     checks = {
+        "GpuTextures": [r"tex\.1d\.v4\.s32\.s32", r"tex\.level\.2d\.", r"sust\.b\.2d\.",
+                        r"suld\.b\.2d\.b32\.clamp", r"suld\.b\.2d\.b32\.zero"],
+        "TextureOps": [r"tex\.3d\.", r"tex\.level\.a2d\.", r"tex\.a1d\.",
+                       r"sust\.b\.a1d\.", r"suld\.b\.a2d\.", r"sust\.b\.3d\."],
         "GpuCollectives": [r"bar\.red", r"shfl\.sync", r"vote\.sync", r"bar\.warp\.sync"],
         "GpuPrecision": [r"cvt\.rn\.f16\.f32", r"cvt\.f32\.f16"],
         "GpuMixed": [r"cvt\.f32\.f16", r"cvt\.rzi\.s32\.f32"],
@@ -128,6 +132,7 @@ def main():
         inputs = [(name, ROOT / "examples" / name) for name in EXAMPLES]
         inputs.append(("Math", math_probe(directory)))
         inputs.append(("DoubleCasts", ROOT / "tests/gpu/DoubleCasts.csxx"))
+        inputs.append(("TextureOps", ROOT / "tests/gpu/TextureOps.csxx"))
         inputs.append(("AivMath", ROOT / "tests/gpu/AivMath.csxx"))
         count = sum(verify(args.compiler.resolve(), args.clang, args.cuda_path.resolve(), args.arch,
                            args.sdk_version, directory, name, source) for name, source in inputs)

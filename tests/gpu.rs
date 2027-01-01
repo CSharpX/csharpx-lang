@@ -1137,6 +1137,14 @@ fn ascend_ffi_checks_layout_status_codes_and_cleanup_on_failure() {
             fs::read_to_string("runtime/gpu/GraphMemory.csxx").unwrap(),
         ),
         (
+            "Textures.csxx",
+            fs::read_to_string("runtime/gpu/Textures.csxx").unwrap(),
+        ),
+        (
+            "PortableTextures.csxx",
+            fs::read_to_string("runtime/gpu/PortableTextures.csxx").unwrap(),
+        ),
+        (
             "DeviceControl.csxx",
             fs::read_to_string("runtime/gpu/DeviceControl.csxx").unwrap(),
         ),
@@ -2557,6 +2565,111 @@ fn matrix_tile_chooses_the_target_and_bounds_every_extent() {
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
+fn texture_objects_validate_views_lifetime_graph_replay_and_sampling() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    for file in ["Program.csxx", "Kernels.csxx"] {
+        fs::copy(
+            Path::new("examples/GpuTextures").join(file),
+            root.join(file),
+        )
+        .unwrap();
+    }
+    for backend in ["cpu", "nvidia", "ascend", "ascend-a2", "ascend-a3"] {
+        let plan: serde_json::Value =
+            serde_json::from_str(&success(&mut gpu("plan", root, backend))).unwrap();
+        let launch = &plan["launch_abi"];
+        assert_eq!(launch["Fill"]["images"][0]["access"], "write");
+        assert_eq!(launch["Read"]["images"][0]["x_unit"], "bytes");
+        assert_eq!(launch["Read"]["images"][1]["kind"], "texture");
+        assert_eq!(launch["Read"]["images"][1]["rank"], 2);
+        assert_eq!(launch["Read"]["images"][1]["input"], 1);
+        assert_eq!(launch["Fetch"]["images"][0]["element"], "int");
+        assert_eq!(launch["Fetch"]["images"][0]["x_unit"], "elements");
+    }
+    let backend = std::env::var("CSXX_TEST_GPU").unwrap_or_else(|_| "cpu".into());
+    assert_eq!(
+        success(gpu("run", root, &backend).arg("--release")),
+        "Surface, texture, linear fetch and mip filtering passed\n"
+    );
+    fs::copy("tests/gpu/TextureState.csxx", root.join("Program.csxx")).unwrap();
+    for profile in [None, Some("--release")] {
+        assert_eq!(
+            success(gpu("run", root, "cpu").args(profile)),
+            "Texture state passed\n"
+        );
+    }
+    fs::copy("tests/gpu/TextureOps.csxx", root.join("Kernels.csxx")).unwrap();
+    fs::copy("tests/gpu/TextureSampling.csxx", root.join("Program.csxx")).unwrap();
+    for backend in ["nvidia", "ascend", "ascend-a2", "ascend-a3"] {
+        success(&mut gpu("check", root, backend));
+    }
+    assert_eq!(
+        success(gpu("run", root, "cpu").arg("--release")),
+        "Image dimensions, formats and boundaries passed\n"
+    );
+}
+
+#[test]
+fn texture_handles_require_direct_consistent_parameters() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("Kernels.csxx");
+    for (method, diagnostic) in [
+        (
+            "y[0]=tex2D<float>(t+1UL,1,2);",
+            "passed directly from a ulong parameter",
+        ),
+        ("y[0]=tex2D<float>(t,1,2);t=0UL;", "only as an image handle"),
+        (
+            "y[0]=tex2D<float>(t,1,2)+surf1Dread<float>(t,0);",
+            "conflicting image types",
+        ),
+        (
+            "y[0]=tex2D<long>(t,1,2);",
+            "expected float, int or uint image elements",
+        ),
+        (
+            "BlockWrite(y,1); y[0]=1; surf1Dwrite<float>(1,t,0);",
+            "surface writes require a separate entry",
+        ),
+    ] {
+        fs::write(&file,format!("static unsafe class Kernels {{ public static void Bad(float* y, ulong t) {{ {method} }} }}")).unwrap();
+        let result = gpu("check", &file, "ascend-a2").output().unwrap();
+        assert!(!result.status.success(), "{method}");
+        assert!(
+            String::from_utf8_lossy(&result.stderr).contains(diagnostic),
+            "{method}: {result:?}"
+        );
+    }
+    fs::write(
+        &file,
+        r#"static unsafe class Kernels {
+        private static T Read<T>(ulong id) where T:unmanaged => surf1Dread<T>(id,0);
+        private static void Store(ulong id, int x) => surf1Dwrite<int>(x,id,4);
+        public static void Copy(ulong id) { Store(id,Read<int>(id)); }
+    }"#,
+    )
+    .unwrap();
+    let plan: serde_json::Value =
+        serde_json::from_str(&success(&mut gpu("plan", &file, "ascend-a2"))).unwrap();
+    assert_eq!(
+        plan["launch_abi"]["Copy"]["images"][0]["access"],
+        "read_write"
+    );
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn texture_cuda_abi_keeps_object_ids_and_resource_unions() {
+    mock_cuda_abi(
+        "cuda_textures.c",
+        "CudaTextures.csxx",
+        "CUDA texture ABI passed\n",
+    );
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
 fn array_cuda_abi_keeps_extents_alignment_and_stack_arguments() {
     mock_cuda_abi(
         "cuda_arrays.c",
@@ -2880,6 +2993,7 @@ fn mock_cuda_abi(shim: &str, probe: &str, message: &str) {
         "Attributes.csxx",
         "GraphUsers.csxx",
         "GraphMemory.csxx",
+        "Textures.csxx",
         "DeviceControl.csxx",
         "DeviceProperties.csxx",
         "Peers.csxx",

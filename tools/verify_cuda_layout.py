@@ -7,7 +7,7 @@ import subprocess
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
-FILES = ("Cuda", "Streams", "Graphs", "Memory", "Managed", "Pools", "Volume", "Arrays", "Launch", "GraphNodes", "GraphDag", "GraphData", "GraphUpdate", "GraphGeneric", "GraphDot", "Attributes", "GraphFrontier", "GraphEvents", "GraphUsers", "GraphMemory", "DeviceControl", "DeviceProperties", "Peers")
+FILES = ("Cuda", "Streams", "Graphs", "Memory", "Managed", "Pools", "Volume", "Arrays", "Launch", "GraphNodes", "GraphDag", "GraphData", "GraphUpdate", "GraphGeneric", "GraphDot", "Attributes", "GraphFrontier", "GraphEvents", "GraphUsers", "GraphMemory", "Textures", "PortableTextures", "DeviceControl", "DeviceProperties", "Peers")
 TYPES = ("cudaKernelNodeParams", "cudaHostNodeParams", "cudaMemsetParams", "cudaGraphEdgeData",
          "cudaGraphInstantiateParams", "cudaGraphExecUpdateResultInfo",
          "cudaAccessPolicyWindow", "cudaLaunchMemSyncDomainMap", "cudaLaunchAttributeValue", "cudaLaunchAttribute",
@@ -17,7 +17,8 @@ TYPES = ("cudaKernelNodeParams", "cudaHostNodeParams", "cudaMemsetParams", "cuda
          "cudaMemcpy3DParms", "cudaMemcpy3DPeerParms", "cudaPointerAttributes", "cudaMemLocation",
          "cudaMemAllocNodeParams", "cudaMemAllocNodeParamsV2", "cudaMemFreeNodeParams",
          "cudaMemPoolProps", "cudaMemAccessDesc", "cudaMemPoolPtrExportData",
-         "cudaChannelFormatDesc", "cudaArrayMemoryRequirements", "cudaArraySparseProperties")
+         "cudaChannelFormatDesc", "cudaArrayMemoryRequirements", "cudaArraySparseProperties",
+         "cudaResourceDesc", "cudaTextureDesc", "cudaResourceViewDesc")
 
 
 def run(*cmd):
@@ -71,6 +72,16 @@ def generate(work):
                   f"(long)(nint)(&s{i}.{field}{suffix}) - (long)(nint)(&s{i})")
             check(f"{name}.{field} size", f"sizeof((({ty}*)0)->{native_field})",
                   f"sizeof({elem}) * {length or 1}")
+            if name == "cudaResourceDesc" and field == "res":
+                for variant, member in (("Array","array"), ("Mipmap","mipmap"),
+                                        ("Linear","linear"), ("Pitch2D","pitch2D")):
+                    inner = re.search(rf"\bstruct cudaResource{variant}\s*\{{(.*?)\n\}}", text, re.DOTALL)
+                    for sub_type, sub in re.findall(r"public (\w+) (\w+);", inner[1]):
+                        count += 1
+                        path = f"res.{member}.{sub}"
+                        check(f"{name}.{path} offset", f"offsetof({ty},{path})",
+                              f"(long)(nint)(&s{i}.{path}) - (long)(nint)(&s{i})")
+                        check(f"{name}.{path} size", f"sizeof((({ty}*)0)->{path})", f"sizeof({sub_type})")
             if name == "cudaLaunchAttributeValue" and field in (
                     "programmaticEvent", "launchCompletionEvent", "deviceUpdatableKernelNode", "clusterDim"):
                 inner = re.search(rf"\bstruct {elem}\s*\{{(.*?)\n\}}", text, re.DOTALL)

@@ -1541,11 +1541,45 @@ users and free the parent on its owning device. On Ascend, freeing an array
 waits for device work before returning its memory to CANN. Failed frees can
 be retried. Shutdown drains remaining descriptors on this device.
 
-Texture and surface access instructions are separate from storage and copy.
 Sparse, deferred, compressed, normalized and NV12 storage are unavailable
 on the portable path. The corresponding special allocations return 801.
 `cargo test --test gpu array_` checks the C ABI and invalid handles, region
 bounds, format errors, level clamping, guard values and cleanup.
+
+### Texture and surface objects
+
+[GpuTextures](../examples/GpuTextures/Program.csxx) creates a 2D surface, writes
+through it, reads the same array through two samplers in a subsequent kernel,
+and exercises linear memory and mipmapped arrays. Run the same source with
+`csxx gpu run examples/GpuTextures --backend cpu --release` or change the backend.
+Use `ulong` for object handles and pass them directly through kernel and helper
+parameters. `gpu plan` lists the handle inputs under `launch_abi.<entry>.images`.
+
+* `tex1Dfetch<int>(id, i)` indexes linear memory by element. `tex1D`, `tex2D`,
+  `tex3D` and the 1D/2D layered forms use floating coordinates. The `Lod`
+  variants take a final level argument. The sampler selects texel or normalized
+  coordinates, point or linear filtering and the addressing mode on each axis.
+* `surf2Dwrite<float>(value, id, x * 4, y)` and `surf2Dread<float>(id, x * 4, y)`
+  use a byte offset along X. Y, Z and layer are indices. The default boundary
+  mode is trap. Pass `cudaBoundaryModeZero` or `cudaBoundaryModeClamp` as the
+  last argument to select the other modes.
+* NVIDIA uses [cudart objects](../runtime/gpu/Textures.csxx) and device
+  intrinsics. On CPU and Ascend the generated wrapper validates and pins
+  [portable descriptors](../runtime/gpu/PortableTextures.csxx) for submission.
+  Use a separate kernel for surface writes with A2/A3 block staging. Keep
+  backing memory and objects alive through execution, including graph replays.
+  Destroy the objects first. External pointer owners must keep the entire
+  region live and in bounds, including allocations outside the range registry.
+* Device calls accept `int`, `uint` or `float`. Portable texture reads support
+  one signed/unsigned 8/16/32-bit or FP16/FP32 component. Normalized integer
+  reads use 8/16-bit components. Surface accesses require one 32-bit component.
+  Vector results, cubemap sampling, sRGB and anisotropic sampling are outside
+  this set. The software filter rounds interpolation weights to 8 fractional
+  bits. Exact tie and exceptional-value behavior needs hardware comparison.
+
+Run `cargo test --test gpu texture_` for the API, graph and compiler checks.
+`python3 tools/verify_gpu_images.py target/release/csxx` compiles and executes
+the three Ascend source variants with host models. It does not run CANN hardware.
 
 ### Generic kernels
 

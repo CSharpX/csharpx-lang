@@ -297,6 +297,10 @@ public static partial class Cuda
         if (error == cudaErrorMemoryAllocation) return nameof(cudaErrorMemoryAllocation);
         if (error == cudaErrorInvalidConfiguration) return nameof(cudaErrorInvalidConfiguration);
         if (error == cudaErrorInvalidPitchValue) return nameof(cudaErrorInvalidPitchValue);
+        if (error == cudaErrorInvalidTexture) return nameof(cudaErrorInvalidTexture);
+        if (error == cudaErrorInvalidTextureBinding) return nameof(cudaErrorInvalidTextureBinding);
+        if (error == cudaErrorInvalidChannelDescriptor) return nameof(cudaErrorInvalidChannelDescriptor);
+        if (error == cudaErrorInvalidSurface) return nameof(cudaErrorInvalidSurface);
         if (error == cudaErrorInvalidMemcpyDirection) return nameof(cudaErrorInvalidMemcpyDirection);
         if (error == cudaErrorNoDevice) return nameof(cudaErrorNoDevice);
         if (error == cudaErrorInvalidDevice) return nameof(cudaErrorInvalidDevice);
@@ -323,6 +327,10 @@ public static partial class Cuda
         if (error == cudaErrorMemoryAllocation) return "out of memory";
         if (error == cudaErrorInvalidConfiguration) return "invalid configuration argument";
         if (error == cudaErrorInvalidPitchValue) return "invalid pitch argument";
+        if (error == cudaErrorInvalidTexture) return "invalid texture";
+        if (error == cudaErrorInvalidTextureBinding) return "invalid texture binding";
+        if (error == cudaErrorInvalidChannelDescriptor) return "invalid channel descriptor";
+        if (error == cudaErrorInvalidSurface) return "invalid surface";
         if (error == cudaErrorInvalidMemcpyDirection) return "invalid copy direction for memcpy";
         if (error == cudaErrorInvalidDevice) return "invalid device ordinal";
         if (error == cudaErrorInvalidResourceHandle) return "invalid resource handle";
@@ -396,6 +404,16 @@ public static partial class Cuda
     {
         value = 0;
         if (device < 0) return cudaErrorInvalidDevice;
+        if (attr == cudaDevAttrTextureAlignment || attr == cudaDevAttrTexturePitchAlignment ||
+            (attr >= cudaDevAttrMaxTexture1DLinearWidth && attr <= cudaDevAttrMaxTexture2DLinearPitch))
+        {
+            int rc = cudaGetDeviceCount(out int devices);
+            if (rc != 0) return rc;
+            if (device >= devices) return cudaErrorInvalidDevice;
+            value = attr == cudaDevAttrTextureAlignment ? GpuImages.Alignment :
+                    attr == cudaDevAttrTexturePitchAlignment ? 1 : int.MaxValue;
+            return cudaSuccess;
+        }
         if (attr == cudaDevAttrMemoryPoolsSupported || attr == cudaDevAttrMemoryPoolSupportedHandleTypes)
         {
             int rc = cudaGetDeviceCount(out int count);
@@ -446,6 +464,10 @@ public static partial class Cuda
         if (status != 0) return status;
         prop.multiProcessorCount = cores;
         prop.memoryPoolsSupported = 1;
+        prop.textureAlignment = (ulong)GpuImages.Alignment;
+        prop.texturePitchAlignment = 1UL;
+        prop.maxTexture1DLinear = int.MaxValue;
+        for (int axis = 0; axis < 3; axis++) prop.maxTexture2DLinear[axis] = int.MaxValue;
 #if CSXX_ASCEND
         status = aclrtGetDeviceInfo((uint)device,301,out long total);
         if (status != 0) return status;

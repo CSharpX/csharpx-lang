@@ -364,6 +364,16 @@ pub(super) fn device(module: &Module, backend: Backend) -> Result<String> {
     }
     let header_end = out.len();
     let mut uses_reduced = false;
+    if backend != Backend::Nvidia && module.order.iter().any(|id| !module.images[*id].is_empty()) {
+        uses_reduced = true;
+        out.push_str(match backend {
+            Backend::Cpu => "#define CSXX_IMAGE_INLINE inline\n#define CSXX_IMAGE_GM\n#define CSXX_IMAGE_CPU\n",
+            Backend::Ascend => "#define CSXX_IMAGE_INLINE __aicore__ inline\n#define CSXX_IMAGE_GM\n",
+            Backend::AscendA2 => "#define CSXX_IMAGE_INLINE __aicore__ inline\n#define CSXX_IMAGE_GM volatile __gm__\n",
+            Backend::Nvidia => unreachable!(),
+        });
+        out.push_str(include_str!("../../runtime/gpu/image.hpp"));
+    }
     let infer_pointers = backend == Backend::AscendA2 && !module.spaces.is_empty();
     for (id, f) in funcs.clone() {
         if !infer_pointers && !module.entries.contains(name(f)?) {
@@ -529,7 +539,12 @@ pub(super) fn bindings(
             trace,
         };
         dynamic.add(&mut out, &binding, &entry)?;
-        binding.emit(&mut out, &abi, tile.and_then(|p| p.acl_type(backend)))?;
+        binding.emit(
+            &mut out,
+            &abi,
+            tile.and_then(|p| p.acl_type(backend)),
+            &module.images[id],
+        )?;
         if tile.is_some() {
             let decl = decl.trim_start_matches(", ");
             let args = args.trim_start_matches(", ");

@@ -8,6 +8,8 @@ static int references, finished, active, synced, runs, live, async_copies, copie
 static char stream;
 static void *workspace;
 static void *array_storage;
+static void *image_storage;
+static int image_copy, image_fences, image_frees;
 static int array_fences, array_frees;
 static int pending = 12345;
 static unsigned selected, event_flags;
@@ -273,6 +275,19 @@ static int inferred(void *dst, const void *src, int kind) {
     return 0;
 }
 int aclrtMemcpy(void *dst, size_t capacity, const void *src, size_t bytes, int kind) {
+    if (image_storage && dst==image_storage) {
+        assert(kind==1 && capacity==104 && bytes==104);
+        uint64_t head[2];
+        int dims[6];
+        memcpy(head,src,16);
+        memcpy(dims,(const char*)src+16,24);
+        assert(head[0]==(uintptr_t)array_storage && head[1]==16);
+        assert(dims[0]==4 && dims[1]==4 && dims[2]==4 && dims[3]==4);
+        assert(dims[4]==2 && dims[5]==32);
+        if (!image_copy++) return 979;
+        memcpy(dst,src,bytes);
+        return 0;
+    }
     if (bytes == 12 && capacity == 12) return inferred(dst, src, kind);
     assert(peer && kind == 3 && capacity == bytes);
     if (bytes == 8) memcpy(dst, src, bytes);
@@ -448,6 +463,11 @@ int aclrtDestroyEvent(void *e) {
     return 0;
 }
 int aclrtMalloc(void **ptr, size_t size, int policy) {
+    if (size==104) {
+        assert(array_storage && !image_storage && policy==2);
+        image_storage=*ptr=malloc(size);
+        return 0;
+    }
     if (size == 320) {
         assert(!graph_storage && policy == 2);
         ++mem_allocs;
@@ -465,6 +485,12 @@ int aclrtMalloc(void **ptr, size_t size, int policy) {
     return 0;
 }
 int aclrtFree(void *ptr) {
+    if (image_storage && ptr==image_storage) {
+        if (image_frees++==1) return 981;
+        free(ptr);
+        image_storage=NULL;
+        return 0;
+    }
     if (graph_storage && ptr == graph_storage) {
         assert(mem_event == 4 && mem_fences == 2);
         if (!(mem_releases++ % 2)) return 792;
@@ -486,6 +512,7 @@ int aclrtFree(void *ptr) {
     return 0;
 }
 int aclrtSynchronizeDevice(void) {
+    if (image_storage) return image_fences++ ? 0 : 980;
     assert(array_storage);
     return array_fences++ ? 0 : 977;
 }
@@ -598,6 +625,7 @@ __attribute__((destructor)) static void verify_cleanup(void) {
     assert(!live && runs == 6 && batch_runs == 4 && !workspace && !active && synced);
     assert(!references && finished == 2 && copies == 2 && async_copies == 2);
     assert(!array_storage && array_fences == 3 && array_frees == 2);
+    assert(!image_storage && image_copy==2 && image_fences==3 && image_frees==3);
     assert(pool_allocations == 2 && pool_failed == 2);
     assert(!graph_storage && mem_attempts == 2 && mem_allocs == 2 && mem_releases == 4);
 }

@@ -89,6 +89,7 @@ pub(in crate::gpu) fn launch_abi<'a>(
                 "cpu_capture_bytes":(backend == Backend::Cpu).then_some(8*(slots+params.len())),
                 "portable_capture_bytes":(backend != Backend::Nvidia).then_some(8*(slots+params.len())),
                 "effects":effects[id].describe(module.sync[id]),
+                "images":super::super::image::describe(&module.images[id]),
                 "parameters":params
             }),
         );

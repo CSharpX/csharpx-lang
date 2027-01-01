@@ -1,0 +1,36 @@
+static unsafe class Kernels
+{
+    public static void Fill(ulong surface)
+    {
+        int col = threadIdx.x;
+        int row = threadIdx.y;
+        surf2Dwrite<float>(10.0f*row+col,surface,col*4,row);
+    }
+
+    private static float Sample(ulong texture, float x, float y)
+        => tex2D<float>(texture,x,y);
+
+    public static void Read(ulong surface, ulong point, ulong linear, float* output)
+    {
+        // Surface X is in bytes. Texture coordinates are in texels.
+        output[0] = surf2Dread<float>(surface,8,1);
+        output[1] = surf2Dread<float>(surface,16,2,cudaBoundaryModeClamp);
+        output[2] = surf2Dread<float>(surface,-4,1,cudaBoundaryModeZero);
+        output[3] = Sample(point,1.1f,1.9f);
+        output[4] = Sample(point,-1.0f,1.0f);
+        output[5] = Sample(linear,1.0f,1.0f);
+    }
+
+    public static void Levels(ulong mipmap, float* output)
+    {
+        output[0] = tex2DLod<float>(mipmap,0.5f,0.5f,0.0f);
+        output[1] = tex2DLod<float>(mipmap,0.5f,0.5f,1.0f);
+        output[2] = tex2DLod<float>(mipmap,0.5f,0.5f,0.25f);
+    }
+
+    public static void Fetch(ulong source, int* output)
+    {
+        int i = threadIdx.x;
+        output[i] = tex1Dfetch<int>(source,i);
+    }
+}

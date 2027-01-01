@@ -452,6 +452,20 @@ impl Body<'_> {
                     .context("invalid precision intrinsic")?;
                 format!("csxx_{code}")
             }
+            Some(s) if s.starts_with("gpu_image_") => {
+                self.effects += 1;
+                let op = &s["gpu_image_".len()..];
+                let name = op.strip_suffix("_mode").unwrap_or(op);
+                let elem = ty(super::super::image::element(f), self.backend)?;
+                if self.backend == Backend::Nvidia {
+                    if let Some(mode) = values.last_mut().filter(|_| op.ends_with("_mode")) {
+                        *mode = format!("static_cast<cudaSurfaceBoundaryMode>({mode})");
+                    }
+                    format!("{name}<{elem}>")
+                } else {
+                    format!("csxx_{name}<{elem}>")
+                }
+            }
             Some(s) if serial && super::aiv_math(s) => {
                 self.effects += 1;
                 values.push("lane".into());

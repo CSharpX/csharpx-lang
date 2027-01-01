@@ -225,7 +225,11 @@ public static partial class Cuda
     public static int cudaDeviceGetTexture1DLinearMaxWidth(out ulong maxWidthInElements, ref cudaChannelFormatDesc fmtDesc, int device)
     {
         maxWidthInElements = 0;
-        return cudaErrorNotSupported;
+        int rc = GpuArrays.ElementBytes(fmtDesc,out _);
+        if (rc != 0) return rc;
+        rc = cudaDeviceGetAttribute(out int width,cudaDevAttrMaxTexture1DLinearWidth,device);
+        if (rc == 0) maxWidthInElements = (ulong)width;
+        return rc;
     }
     public static int cudaCtxResetPersistingL2Cache() => cudaErrorNotSupported;
     public static int cudaSetValidDevices(nint device_arr, int len) => cudaErrorNotSupported;

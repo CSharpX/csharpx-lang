@@ -406,6 +406,23 @@ try
     if (Marshal.ReadInt32(left, 12) != 7301) throw new Exception("2D copy arguments");
     var rgba = cudaCreateChannelDesc(8,8,8,8,cudaChannelFormatKindUnsigned);
     Check(cudaMalloc3DArray(out nint image,rgba,make_cudaExtent(4UL,4UL,4UL),cudaArrayLayered));
+    cudaResourceDesc sourceImage = default;
+    sourceImage.res.array.array = image;
+    cudaTextureDesc point = default;
+    var imageView = new cudaResourceViewDesc { format=cudaResViewFormatFloat1,width=4UL,height=4UL,
+                                              depth=4UL,firstLayer=1U,lastLayer=3U };
+    if (cudaCreateTextureObject(out ulong failedTex,sourceImage,point,imageView)!=979 || failedTex!=0UL)
+        throw new Exception("Texture upload rollback");
+    Check(cudaCreateTextureObject(out ulong tex,sourceImage,point,imageView));
+    Check(GpuImages.Bind(tex,false,2,true,cudaChannelFormatKindFloat,out ulong dataImage));
+    if (dataImage==0UL || dataImage==tex || cudaDestroyTextureObject(tex)!=cudaErrorNotReady ||
+        cudaFreeArray(image)!=cudaErrorNotReady) throw new Exception("Texture borrowed lifetime");
+    GpuImages.Unbind(tex,false);
+    if (cudaDestroyTextureObject(tex)!=980 || cudaDestroyTextureObject(tex)!=981)
+        throw new Exception("Texture device teardown");
+    Check(cudaGetTextureObjectResourceViewDesc(out cudaResourceViewDesc copied,tex));
+    if (copied.firstLayer!=1U || copied.lastLayer!=3U) throw new Exception("Texture rollback");
+    Check(cudaDestroyTextureObject(tex));
     var arrayCopy = new cudaMemcpy3DParms {
         srcPtr = make_cudaPitchedPtr(left,12UL,8UL,2UL), dstArray = image,
         dstPos = make_cudaPos(2UL,1UL,3UL), extent = make_cudaExtent(2UL,2UL,1UL), kind = 1

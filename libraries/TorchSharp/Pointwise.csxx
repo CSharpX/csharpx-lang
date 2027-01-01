@@ -4,7 +4,7 @@ namespace TorchSharp;
 
 internal enum Op
 {
-    Fold, Unfold, View, Transfer, Permute, Slice, Matmul, Sum, Mean, ArgMax, ArgMin, Add, Sub, Mul, Div,
+    Fold, Unfold, View, Transfer, Permute, Slice, Matmul, Sum, Mean, ColumnSum, ColumnMean, ArgMax, ArgMin, Add, Sub, Mul, Div,
     Relu, Abs, Exp, Log, Sqrt, Square, Sigmoid, Neg,
     SumSquares, PNorm, CDist, SquaredDistance, DequantLinear, FakeQuant, Frac,
     Erf, Erfc, Erfcx, ErfInv, Ndtr, Ndtri, Gelu, GeluTanh, QuickGelu,

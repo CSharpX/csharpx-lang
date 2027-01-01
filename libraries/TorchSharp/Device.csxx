@@ -149,6 +149,13 @@ internal static partial class TorchDevice
             Run(op, input, null, result, 1.0f, rows, 0, width);
             return;
         }
+        // A small leading reduction can stream contiguous matrix rows
+        // without a transpose. Keep long reductions on the tree path.
+        if (stride == rows && width <= 64 && input.is_contiguous() && (op == Op.Sum || op == Op.Mean))
+        {
+            Run(op == Op.Sum ? Op.ColumnSum : Op.ColumnMean, input, null, result, 1.0f, rows, 0, width);
+            return;
+        }
         // Project the reduced axis to the end, preserving all other axes
         // in result order. A resident input uses the same gather as matmul.
         long[] axes = new long[(int)input.dim()];
@@ -188,6 +195,8 @@ internal static partial class TorchDevice
         if (rowWidth != 0)
             Cuda.Check(MapRow(op,rowFirst ? rhs : left,rowFirst ? left : rhs,output,alpha,rowWidth,length,rowFirst,stream));
         else if (op == Op.Matmul) Product(left, rhs, output, rows, depth, cols, offsets, dtype, transposeRight, stream, leftBatches, rightBatches);
+        else if (op == Op.ColumnSum) Cuda.Check(Kernels.ColumnSum(left, output, rows, cols, stream));
+        else if (op == Op.ColumnMean) Cuda.Check(Kernels.ColumnMean(left, output, rows, cols, stream));
         else if (op == Op.SumSquares) Cuda.Check(Kernels.RowSumSquares(left, output, rows, cols, stream));
         else if (op == Op.Sum) Cuda.Check(Kernels.RowSum(left, output, rows, cols, stream));
         else if (op == Op.Mean) Cuda.Check(Kernels.RowMean(left, output, rows, cols, stream));
@@ -242,6 +251,7 @@ internal static partial class TorchDevice
                 throw new ArgumentException("Invalid broadcast row shape.");
         }
         else if (op != Op.Matmul && op != Op.SumSquares && op != Op.Sum && op != Op.Mean && op != Op.ArgMax && op != Op.ArgMin &&
+            op != Op.ColumnSum && op != Op.ColumnMean &&
             op != Op.Max && op != Op.Min && op != Op.AMax && op != Op.AMin && op != Op.Prod &&
             (leftBytes != resultBytes || (other is not null && rightBytes != resultBytes)))
             throw new ArgumentException("Tile input storage is too small.");

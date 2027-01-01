@@ -3009,3 +3009,15 @@ TileStore(output,(x+first)*gain+last,count);
 3. `tile/codegen.rs` 提交入口先处理负数与空提交，再验证整行、4 字节对齐、地址回绕及逐对重叠。普通输入和输出同址可做原地更新。任何可写区间与共享行相交都要拒绝，因为第二个线程块可能尚未读取偏置。紧贴在偏置末尾的缓冲区必须通过。
 4. CPU、CUDA 和 SIMT 先求 `row=i/width`、`col=i-row*width`。偏置物理下标为 `g*width+col`。AIV 沿用每行独立分块的 `col` 和 `valid`，`SetGlobalBuffer` 只声明实际的 `G*width`，每段用 `DataCopyPad` 搬入。`tile/mlir.rs` 将空提交的共享行长度置零，除数临时置一，复用同组偏移量。MLIR 用 `arith.remui` 得到列号，按物理长度验证 memref。
 5. `tests/gpu.rs` 的 `grouped_tile_` 用例覆盖五种目标、11 个编译期反例和 10 个提交期反例。`tools/verify_gpu_mlir.py::verify_row_blend` 和 `tools/verify_gpu_rows.py --grouped-only` 把 gains、bias、matrix 紧邻放在一个数组里，在长度 0、1、31、65、1025、2051、8197 等场景逐项核对原地结果、只读内容和哨兵。
+
+## P0.68 短矩阵按列直接归约，消除偏置反向的转置
+
+**定位方法。** 用 `csxx gpu run ... --backend cpu --release --trace-launches` 跑 `tests/gpu/TorchRecurrent.csxx` 的 FP32 案例。原来的 `SumTo` 对 `[B,G*H]` 执行 `sum(0)`，`Device.csxx::Rows` 把第 0 轴移到最后，再做 `Gather32 → RowSum`。两个偏置各触发一次。输入宽 17、隐藏宽 65、B=3 时，GRU 反向有 20 次提交及 7 次打包，LSTM 反向有 27 次提交及 8 次打包。
+
+**可移植的实现。**
+
+1. 在 `src/gpu/check.rs` 增加 `TileColumnSum(x,y,columns,rows)` 和 `TileColumnMean`。复用 `rows.rs::RowPlan` 的参数顺序，第三个参数总是输出个数，第四个总是每个输出要读取的数量。物理矩阵的行列和旧 `TileRowSum` 对调。非空时输入长度须为二者之积，输出长度为 columns。乘法溢出、原地归约、部分重叠均须在派发前拒绝。
+2. CPU 与两种 SIMT 路径让每个线程负责一列。`col=blockIdx.x*blockDim.x+threadIdx.x`，按网格总线程数递增。读 `x[int64(row)*columns+col]`。相邻线程连续读，没有 shuffle 和跨 warp 通信。`rows/mlir.rs` 外层循环遍历列，内层 `scf.for iter_args` 累加，mean 只在循环外除一次。
+3. `rows/vector.rs::column_vector` 将每个 AIV 负责的列分段向上对齐到 8 个 float，每段最多 1024 个，末段按实际长度搬运。输入和累加各占 4096 字节。累加区清零，每次 `DataCopyPad → Add` 后复用输入区，最后可选 `Muls` 再写回。每个 AIV 独占输出列，避免原子加。短列避免多开空块。
+4. `libraries/TorchSharp/Device.csxx` 只在连续输入、`stride==numel/width`、`width<=64` 且目标为 sum/mean 时使用。这里 width 是被归约的维度。64 是当前控制线性累加误差及串行深度的策略，后续在真机按 dtype 和列数校准。长矩阵继续走树形归约。空张量在上层处理。`Reverse.csxx` 里 LSTM 两个偏置的梯度共享归约，叶节点累积时各自 clone。GRU 的候选偏置有不同的导数。
+5. `tools/verify_gpu_mlir.py::verify_columns` 和 `tools/verify_gpu_rows.py --grouped-only` 测 14 种形状及特殊值。`tools/verify_torchsharp.py --group column_reductions --group recurrent_higher` 检查 64/65 分界、前导单例、低精度、空值和二阶导。上述案例下 GRU 反向变为 18 次提交及 5 次打包，LSTM 为 24 次及 6 次。计数由 CPU 执行器记录，实际带宽和延迟请在设备侧单独采样。

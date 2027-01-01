@@ -2440,6 +2440,12 @@ static unsafe class Kernels
     public static void RowSumSquares(float* x, float* y, int rows, int columns)
         => TileRowSumSquares(x, y, rows, columns);
 
+    public static void ColumnSum(float* x, float* y, int columns, int rows)
+        => TileColumnSum(x,y,columns,rows);
+
+    public static void ColumnMean(float* x, float* y, int columns, int rows)
+        => TileColumnMean(x,y,columns,rows);
+
     public static void RowSum(float* x, float* y, int rows, int columns)
     {
         TileRowSum(x, y, rows, columns);

@@ -3824,6 +3824,24 @@ def broadcast_rows(s):
         s.check(z+"GY",z+"Y.grad",y.grad)
 
 
+def column_reductions(s):
+    for j,(shape,axis,dtype) in enumerate([
+        ((3,65),0,torch.float32),((1,5,3,31),1,torch.float32),
+        ((64,37),0,torch.float32),((65,37),0,torch.float32),
+        ((4,7,3),1,torch.float32),((2,19),0,torch.float16),
+        ((3,7),0,torch.bfloat16),((0,13),0,torch.float32),
+    ]):
+        name = f"column{j}"
+        values = ((torch.arange(math.prod(shape))*13)%43-21).reshape(shape)/32
+        x = s.tensor(name+"X",values,True,dtype)
+        s.check(name+"Sum",f"{name}X.sum({axis})",x.sum(axis))
+        s.check(name+"Mean",f"{name}X.mean({axis},true)",x.mean(axis,keepdim=True))
+        if x.numel()>0:
+            target = (x.sum(axis).square()+x.mean(axis)).sum()
+            compare_vjp(s,name+"V",f"({name}X.sum({axis}).square()+{name}X.mean({axis})).sum()",
+                        target,{name+"X":x})
+
+
 GROUPS = (
     matmul,
     calculus,
@@ -3923,6 +3941,7 @@ GROUPS = (
     safe_attention,
     range_factories,
     broadcast_rows,
+    column_reductions,
 )
 
 

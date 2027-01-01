@@ -20,6 +20,8 @@ const _: () = assert!(LANES.is_power_of_two() && WARPS <= WARP);
 #[serde(rename_all = "snake_case")]
 enum Kind {
     Sum,
+    ColumnSum,
+    ColumnMean,
     SumSquares,
     Mean,
     Prod,
@@ -37,6 +39,10 @@ enum Kind {
 }
 
 impl Kind {
+    fn columns(self) -> bool {
+        matches!(self, Self::ColumnSum | Self::ColumnMean)
+    }
+
     fn normalize(self) -> bool {
         matches!(
             self,
@@ -80,6 +86,8 @@ impl RowPlan {
         let operation = match op {
             "gpu_tile_row_sum_squares" => Kind::SumSquares,
             "gpu_tile_row_sum" => Kind::Sum,
+            "gpu_tile_row_column_sum" => Kind::ColumnSum,
+            "gpu_tile_row_column_mean" => Kind::ColumnMean,
             "gpu_tile_row_mean" => Kind::Mean,
             "gpu_tile_row_prod" => Kind::Prod,
             "gpu_tile_row_max" => Kind::Max,
@@ -127,7 +135,15 @@ impl RowPlan {
         } else {
             2
         };
-        let scratch_bytes = (slots * WIDTH + if pair || labels { 16 } else { 8 }) * 4;
+        let scratch_bytes = (slots * WIDTH
+            + if operation.columns() {
+                0
+            } else if pair || labels {
+                16
+            } else {
+                8
+            })
+            * 4;
         ensure!(
             scratch_bytes <= super::BUDGET,
             "row scratch budget exceeded"
@@ -140,6 +156,8 @@ impl RowPlan {
             passes: match operation {
                 Kind::SumSquares => &["square", "row_sum"],
                 Kind::Sum => &["row_sum"],
+                Kind::ColumnSum => &["column_sum"],
+                Kind::ColumnMean => &["column_sum", "scale_by_rows"],
                 Kind::Mean => &["row_sum", "scale_by_width"],
                 Kind::Prod => &["row_prod"],
                 Kind::Max => &["row_max", "first_nan_or_first_tie"],
@@ -164,8 +182,12 @@ impl RowPlan {
             simt_lanes: LANES,
             simt_lane_choices: LAUNCH_WIDTHS,
             simt_warp_width: WARP,
-            simt_block_barriers_per_reduction: [0, 2],
-            simt_shared_bytes: WARPS * if extreme { 8 } else { 4 },
+            simt_block_barriers_per_reduction: if operation.columns() { [0, 0] } else { [0, 2] },
+            simt_shared_bytes: if operation.columns() {
+                0
+            } else {
+                WARPS * if extreme { 8 } else { 4 }
+            },
             line,
         }))
     }
@@ -203,12 +225,15 @@ impl RowPlan {
             "float* v0, float* v1, int32_t v2, int32_t v3"
         };
         match backend {
+            Backend::AscendA2 if self.operation.columns() => self.column_vector(out)?,
             Backend::AscendA2 if self.extreme() => self.index_vector(out)?,
             Backend::AscendA2 => self.vector(out)?,
             Backend::Cpu => {}
             _ => {
                 writeln!(out, "\n__global__ void gpu_{name}({params}) {{")?;
-                if self.extreme() {
+                if self.operation.columns() {
+                    self.columns(out, true)?;
+                } else if self.extreme() {
                     self.index_simt(out, backend)?;
                 } else {
                     self.simt(out, backend)?;
@@ -242,8 +267,17 @@ impl RowPlan {
             }
         }
         match backend {
+            Backend::Cpu if self.operation.columns() => self.columns(out, false)?,
             Backend::Cpu if self.extreme() => self.index_cpu(out)?,
             Backend::Cpu => self.cpu(out),
+            Backend::AscendA2 if self.operation.columns() => {
+                writeln!(out, "    const int blocks = (v2 - 1) / 32 + 1;")?;
+                writeln!(
+                    out,
+                    "    gpu_{name}<<<blocks > 8 ? 8 : blocks, 0, stream>>>(v0, v1, v2, v3);"
+                )?;
+                writeln!(out, "    return aclrtGetLastError(ACL_RT_THREAD_LEVEL);")?;
+            }
             Backend::AscendA2 => {
                 writeln!(
                     out,
@@ -260,17 +294,49 @@ impl RowPlan {
                 } else {
                     ("stream", "aclrtGetLastError(ACL_RT_THREAD_LEVEL)")
                 };
+                let extent = if self.operation.columns() { "v2" } else { "v3" };
                 let mut width = LANES.to_string();
                 for &n in LAUNCH_WIDTHS.iter().rev().skip(1) {
-                    width = format!("v3 <= {n} ? {n} : {width}");
+                    width = format!("{extent} <= {n} ? {n} : {width}");
                 }
+                let blocks = if self.operation.columns() {
+                    out.push_str("    const int blocks = (v2 - 1) / 256 + 1;\n");
+                    "blocks"
+                } else {
+                    "v2"
+                };
                 writeln!(
                     out,
-                    "    const int lanes = {width};\n    gpu_{name}<<<dim3(v2 > 65535 ? 65535 : v2), dim3(lanes), 0, {stream}>>>(v0, v1, v2, v3{extra});\n    return {status};"
+                    "    const int lanes = {width};\n    gpu_{name}<<<dim3({blocks} > 65535 ? 65535 : {blocks}), dim3(lanes), 0, {stream}>>>(v0, v1, v2, v3{extra});\n    return {status};"
                 )?;
             }
         }
         writeln!(out, "}}\n")?;
+        Ok(())
+    }
+
+    // For both axes v2 is the output length and v3 is the reduction
+    // length. When summing columns, adjacent lanes own adjacent outputs
+    // and read a coalesced slice of each successive physical row.
+    fn columns(&self, out: &mut String, simt: bool) -> Result<()> {
+        let lanes = if simt {
+            "int64_t col = int64_t(blockIdx.x)*blockDim.x + threadIdx.x; col < v2; col += int64_t(gridDim.x)*blockDim.x"
+        } else {
+            out.push_str("    (void)stream;\n");
+            "int64_t col = 0; col < v2; ++col"
+        };
+        let result = if self.operation == Kind::ColumnMean {
+            "total / float(v3)"
+        } else {
+            "total"
+        };
+        writeln!(
+            out,
+            "    for ({lanes}) {{\n        float total = 0.0f;\n        for (int64_t row = 0; row < v3; ++row) total += v0[row*v2+col];\n        v1[col] = {result};\n    }}"
+        )?;
+        if !simt {
+            out.push_str("    return 0;\n");
+        }
         Ok(())
     }
 
@@ -308,6 +374,7 @@ impl RowPlan {
         let guard = if simt { "if (lane == 0) " } else { "" };
         match self.operation {
             Kind::Max | Kind::Min | Kind::MaxWithIndex | Kind::MinWithIndex | Kind::ArgMax | Kind::ArgMin => unreachable!("extrema handled separately"),
+            Kind::ColumnSum | Kind::ColumnMean => unreachable!("columns store separately"),
             Kind::Sum | Kind::SumSquares | Kind::Prod => out.push_str(&format!("        {guard}v1[row] = sum;\n")),
             Kind::Mean => out.push_str(&format!("        {guard}v1[row] = sum / float(v3);\n")),
             Kind::LogSumExp => out.push_str(&format!("        {guard}v1[row] = peak + logf(sum);\n")),

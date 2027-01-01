@@ -34,6 +34,50 @@ fn vector_op(out: &mut String, op: &str) -> Result<()> {
 }
 
 impl RowPlan {
+    // Divide the output into disjoint strips. Use at most two WIDTH-sized
+    // vectors, regardless of the number of physical rows or columns.
+    pub(super) fn column_vector(&self, out: &mut String) -> Result<()> {
+        writeln!(
+            out,
+            r#"
+__global__ __vector__ void gpu_{}(__gm__ float* v0, __gm__ float* v1, int32_t v2, int32_t v3) {{
+    AscendC::TPipe pipe;
+    AscendC::TBuf<AscendC::TPosition::VECCALC> tmp;
+    pipe.InitBuffer(tmp, {});
+    auto x = tmp.Get<float>();
+    auto total = x[{WIDTH}];
+    AscendC::GlobalTensor<float> input, output;
+    input.SetGlobalBuffer(v0, v2*v3);
+    output.SetGlobalBuffer(v1, v2);
+    const int blocks = int(AscendC::GetBlockNum());
+    const int rounded = ((v2-1)/blocks/8+1)*8;
+    const int strip = rounded > {WIDTH} ? {WIDTH} : rounded;
+    for (int64_t col=int64_t(AscendC::GetBlockIdx())*strip; col<v2; col+=int64_t(blocks)*strip) {{
+        const int valid = v2-col < strip ? int(v2-col) : strip;
+        const AscendC::DataCopyExtParams bytes{{1, uint32_t(valid)*4u, 0, 0, 0}};
+        AscendC::Duplicate(total, 0.0f, valid);
+        {SYNC}
+        for (int64_t row=0; row<v3; ++row) {{
+            AscendC::DataCopyPad(x, input[row*v2+col], bytes, AscendC::DataCopyPadExtParams<float>{{false,0,0,0.0f}});
+            {SYNC}
+            AscendC::Add(total, total, x, valid);
+            {SYNC}
+        }}"#,
+            self.name, self.scratch_bytes
+        )?;
+        if self.operation == Kind::ColumnMean {
+            writeln!(
+                out,
+                "        AscendC::Muls(total, total, 1.0f / float(v3), valid);\n        {SYNC}"
+            )?;
+        }
+        writeln!(
+            out,
+            "        AscendC::DataCopyPad(output[col], total, bytes);\n        {SYNC}\n    }}\n}}"
+        )?;
+        Ok(())
+    }
+
     pub(super) fn vector(&self, out: &mut String) -> Result<()> {
         let labels = self.operation == Kind::CrossEntropy;
         let extra = if labels { ", __gm__ int32_t* v4" } else { "" };

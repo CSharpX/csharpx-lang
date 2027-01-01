@@ -297,13 +297,19 @@ public static partial class torch
                     }
                     else if (node.Kind == Op.Recurrent)
                         deltas = GateReverse(node,upstream,createGraph);
+                    Tensor sharedBias = null;
                     for (int i = 0; i < node.Parents.Length; i++)
                     {
                         Tensor input = node.Parents[i];
                         if (!Needed(input, route)) continue;
                         Tensor delta;
                         if (node.Kind == Op.Recurrent && node.Starts[i]>=3)
-                            delta = SumTo(deltas[node.Starts[i]-3],input);
+                        {
+                            // LSTM adds both projections with coefficient one.
+                            // GRU scales the hidden candidate by its reset gate.
+                            delta = sharedBias ?? SumTo(deltas[node.Starts[i]-3],input);
+                            if (node.Axis==4) sharedBias=delta;
+                        }
                         else if (deltas != null)
                             delta = deltas[node.Starts[i]];
                         else if (node.Kind == Op.Bounded)

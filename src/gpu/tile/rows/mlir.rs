@@ -43,6 +43,34 @@ impl RowPlan {
         if self.operation == Kind::CrossEntropy {
             out.push_str("    %nt = memref.dim %arg4, %lo : memref<?xi32>\n    %targets_ok = arith.cmpi ule, %rows, %nt : index\n    cf.assert %targets_ok, \"row targets too small\"\n");
         }
+        if self.operation.columns() {
+            // Same ABI as row reductions: output length first. The
+            // stride between consecutive elements of one sum is %rows.
+            out.push_str(
+                r#"    cf.assert %dst_ok, "column output too small"
+    scf.for %col = %lo to %rows step %step {
+      %sum = scf.for %row = %lo to %cols step %step iter_args(%s = %zero_f) -> (f32) {
+        %base = arith.muli %row, %rows : index
+        %idx = arith.addi %base, %col : index
+        %x = memref.load %arg0[%idx] : memref<?xf32>
+        %next = arith.addf %s, %x : f32
+        scf.yield %next : f32
+      }
+"#,
+            );
+            if self.operation == Kind::ColumnMean {
+                out.push_str(
+                    r#"      %length = arith.sitofp %arg3 : i32 to f32
+      %mean = arith.divf %sum, %length : f32
+      memref.store %mean, %arg1[%col] : memref<?xf32>
+"#,
+                );
+            } else {
+                out.push_str("      memref.store %sum, %arg1[%col] : memref<?xf32>\n");
+            }
+            out.push_str("    }\n");
+            return;
+        }
         out.push_str(
             r#"    cf.assert %dst_ok, "row output too small"
     scf.for %r = %lo to %rows step %step {

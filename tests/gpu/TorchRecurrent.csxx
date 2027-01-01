@@ -104,7 +104,7 @@ if (scope.Dispatches-before>3 || scope.DevicePacks!=packs || scope.Uploads!=up |
     throw new Exception("GRU gate dispatch");
 before = scope.Dispatches;
 gy.sum().backward();
-if (scope.Dispatches-before>20 || scope.Uploads-up>1 || scope.Downloads!=down)
+if (scope.Dispatches-before>18 || scope.DevicePacks-packs>5 || scope.Uploads-up>1 || scope.Downloads!=down)
     throw new Exception("GRU reverse dispatch");
 before = scope.Dispatches;
 up = scope.Uploads;
@@ -114,7 +114,7 @@ if (scope.Dispatches-before>3 || scope.DevicePacks!=packs || scope.Uploads!=up |
     throw new Exception("LSTM gate dispatch");
 before = scope.Dispatches;
 (pair.Item1+pair.Item2).sum().backward();
-if (scope.Dispatches-before>27 || scope.Uploads-up>1 || scope.Downloads!=down)
+if (scope.Dispatches-before>24 || scope.DevicePacks-packs>6 || scope.Uploads-up>1 || scope.Downloads!=down)
     throw new Exception("LSTM reverse dispatch");
 var saved = gate4.call(gx,(gh,gc));
 using (no_grad()) gc.fill_(2.0);

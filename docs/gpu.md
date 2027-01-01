@@ -644,8 +644,8 @@ uses three rows, 17 input features and 65 hidden features.
 
 | Cell | Composed forward / backward | Fused forward / backward | Fused backward uploads / downloads |
 |---|---:|---:|---:|
-| GRU | 22 / 46 | 3 / 20 | 1 / 0 |
-| LSTM | 20 / 52 | 3 / 27 | 1 / 0 |
+| GRU | 22 / 46 | 3 / 18 | 1 / 0 |
+| LSTM | 20 / 52 | 3 / 24 | 1 / 0 |
 
 Use `verify_gpu_rows.py --grouped-only` and `verify_gpu_mlir.py` to
 compare eight gate kernels with finite differences at seven widths.
@@ -2292,6 +2292,14 @@ explicit lengths. Its caller must respect the same disjoint output contract.
   products, overflow and padding. Repeat on the intended vendor backend.
 
 ## Row reductions and normalization
+
+`TileColumnSum(input,output,columns,rows)` and `TileColumnMean` reduce
+a row-major `[rows,columns]` input to a vector of `columns` values. The
+output length comes first, just as for other reductions. Adjacent SIMT
+lanes read adjacent columns. AIV adds strips of at most 1024 columns
+using 8192 bytes of scratch. For a contiguous matrix with up to 64 rows,
+`sum(0)` and `mean(0)` can skip the transpose. Longer reductions retain
+the existing tree implementation. See `P0.68` in [the compiler notes](gpu-compiler-next.zh-CN.md).
 
 Single-output row entries use `TileRowSum`, `TileRowMean`, `TileRowProd`,
 `TileRowMax`, `TileRowMin`, `TileRowArgMax`, `TileRowArgMin`, `TileSoftmax`

@@ -100,6 +100,10 @@ static unsafe class Kernels {
     static extern void TileL2Finish(float* leftNorm, float* rightNorm, float* product, int batches, int rows, int columns, int squared);
     [DllImport("__Internal", EntryPoint = "gpu_tile_row_sum_squares")]
     static extern void TileRowSumSquares(float* input, float* output, int rows, int columns);
+    [DllImport("__Internal", EntryPoint = "gpu_tile_row_column_sum")]
+    static extern void TileColumnSum(float* input, float* output, int columns, int rows);
+    [DllImport("__Internal", EntryPoint = "gpu_tile_row_column_mean")]
+    static extern void TileColumnMean(float* input, float* output, int columns, int rows);
     [DllImport("__Internal", EntryPoint = "gpu_tile_row_sum")]
     static extern void TileRowSum(float* input, float* output, int rows, int columns);
     [DllImport("__Internal", EntryPoint = "gpu_tile_row_mean")]

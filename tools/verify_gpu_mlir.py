@@ -1029,6 +1029,45 @@ def verify_log_reductions(library, mlir=True):
         print(f"{name} passed {len(sizes)} widths, ignored labels, extreme logits and guards.",flush=True)
 
 
+def verify_columns(library, mlir=True):
+    f32, index, i32 = ctypes.c_float, ctypes.c_int64, ctypes.c_int32
+    ptr = ctypes.POINTER(f32)
+    for name in ("ColumnSum", "ColumnMean"):
+        kernel = getattr(library,name)
+        kernel.argtypes = ([ptr,ptr,index,index,index] if mlir else [ptr])*2+[i32,i32]
+        kernel.restype = None if mlir else ctypes.c_int
+        for rows,cols in ((0,0),(7,0),(1,1),(3,7),(5,31),(7,33),(2,65),(63,195),
+                          (64,260),(3,1023),(2,1024),(17,1025),(9,2051),(11,8197)):
+            n = rows*cols
+            guard = [-193.]*13
+            data = [((i*11)%93-46)/16 for i in range(n)]
+            if cols>31:
+                data[0] = math.nan
+                data[n-2] = math.inf
+                data[cols-1] = -math.inf
+                if rows>1:
+                    data[n-1] = math.inf
+            source = (f32*(n+13))(*data,*guard)
+            output = (f32*(cols+13))(*([-200.]*cols),*guard)
+            if mlir:
+                kernel(source,source,0,n,1,output,output,0,cols,1,cols,rows)
+            else:
+                if cols:
+                    tail = ctypes.cast(ctypes.byref(source,4*(n-1)),ptr)
+                    assert kernel(source,source,cols,rows)==1 and kernel(source,tail,cols,rows)==1
+                    assert kernel(source,output,cols,0)==1 and kernel(source,output,2**30,2)==1
+                    assert kernel(source,output,-1,1)==1 and kernel(source,output,1,-1)==1
+                assert kernel(source,output,cols,rows)==0
+            for i in range(cols):
+                expected = sum(data[i::cols])/(rows if name=="ColumnMean" else 1)
+                if math.isnan(expected):
+                    assert math.isnan(output[i])
+                else:
+                    assert math.isclose(output[i],expected,abs_tol=1e-6,rel_tol=2e-6),(name,rows,cols,i,expected,output[i])
+            assert list(source[-13:])==guard and list(output[-13:])==guard
+    print("ColumnSum and ColumnMean passed 14 shapes including tails, NaNs, infinities and guards.")
+
+
 def verify_rows(library, mlir=True):
     f32 = ctypes.c_float
     index = ctypes.c_int64
@@ -1533,6 +1572,7 @@ def main():
         verify_projection(library)
         verify_rotary(library)
         verify_mla(library)
+        verify_columns(library)
         verify_rows(library)
         verify_log_reductions(library)
         verify_indices(library)

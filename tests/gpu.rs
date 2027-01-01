@@ -903,6 +903,17 @@ fn row_tiles_share_a_plan_and_emit_checked_reductions() {
             serde_json::json!(["x", "residual", "weight", "sum", "y"])
         );
         let row = tiles.iter().find(|t| t["name"] == "RowSoftmax").unwrap();
+        for (name, op) in [("ColumnSum", "column_sum"), ("ColumnMean", "column_mean")] {
+            let columns = tiles.iter().find(|t| t["name"] == name).unwrap();
+            assert_eq!(columns["operation"], op);
+            assert_eq!(columns["scratch_bytes"], 8192);
+            assert_eq!(columns["simt_shared_bytes"], 0);
+            assert_eq!(
+                columns["simt_block_barriers_per_reduction"],
+                serde_json::json!([0, 0])
+            );
+        }
+        assert!(ir.contains("column output too small"));
         let safe = tiles
             .iter()
             .find(|t| t["name"] == "RowSafeSoftmax")

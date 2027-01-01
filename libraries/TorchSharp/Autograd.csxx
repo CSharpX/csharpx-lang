@@ -370,6 +370,7 @@ public static partial class torch
                 Tensor logits = z.mul(g.sub(g.mul(z).sum(1, true)));
                 return RankGradient(logits, x, node.Auxiliary);
             }
+            if (op == Op.PrefixExtrema) return PrefixAdjoint(x,g,node.Auxiliary);
             if (op == Op.Ranked) return RankGradient(g, x, node.Auxiliary);
             if (op == Op.IndexCopy || op == Op.IndexAdd)
                 return UpdateGradient(node, g, y, right);

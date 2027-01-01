@@ -1,0 +1,219 @@
+// Prefix winner selection is right-biased on ties (also signed zeros).
+// Preserve words, including int64 values outside the exact range of double.
+#if CSXX_GPU
+static unsafe partial class Kernels
+{
+    public static void Prefix8(byte* x, byte* values, long* indices, int elements, int width,
+                                int offset, int format, bool maximum)
+    {
+#if !CSXX_SIMT
+        BlockRead(x,elements,2);
+        BlockWrite(values,elements);
+        BlockWrite(indices,elements);
+        if (threadIdx.x != 0) return;
+#endif
+        int start = (blockIdx.x+offset)*width;
+        int carry = 0;
+        for (long first = 0; first < width; first += PrefixStride())
+        {
+            long column = first+threadIdx.x;
+            int at = column < width ? (int)column : 0;
+            int best = PrefixWinner(x[start+carry],x[start+at],at,carry,format,maximum);
+            carry = PrefixCarry(best);
+            if (column < width)
+            {
+                values[start+at] = x[start+best];
+                indices[start+at] = best;
+            }
+        }
+    }
+
+    public static void Prefix16(ushort* x, ushort* values, long* indices, int elements, int width,
+                                int offset, int format, bool maximum)
+    {
+#if !CSXX_SIMT
+        BlockRead(x,elements,2);
+        BlockWrite(values,elements);
+        BlockWrite(indices,elements);
+        if (threadIdx.x != 0) return;
+#endif
+        int start = (blockIdx.x+offset)*width;
+        int carry = 0;
+        for (long first = 0; first < width; first += PrefixStride())
+        {
+            long column = first+threadIdx.x;
+            int at = column < width ? (int)column : 0;
+            int best = PrefixWinner(x[start+carry],x[start+at],at,carry,format,maximum);
+            carry = PrefixCarry(best);
+            if (column < width)
+            {
+                values[start+at] = x[start+best];
+                indices[start+at] = best;
+            }
+        }
+    }
+
+    public static void Prefix32(uint* x, uint* values, long* indices, int elements, int width,
+                                int offset, int format, bool maximum)
+    {
+#if !CSXX_SIMT
+        BlockRead(x,elements,2);
+        BlockWrite(values,elements);
+        BlockWrite(indices,elements);
+        if (threadIdx.x != 0) return;
+#endif
+        int start = (blockIdx.x+offset)*width;
+        int carry = 0;
+        for (long first = 0; first < width; first += PrefixStride())
+        {
+            long column = first+threadIdx.x;
+            int at = column < width ? (int)column : 0;
+            int best = PrefixWinner(x[start+carry],x[start+at],at,carry,format,maximum);
+            carry = PrefixCarry(best);
+            if (column < width)
+            {
+                values[start+at] = x[start+best];
+                indices[start+at] = best;
+            }
+        }
+    }
+
+    public static void Prefix64(ulong* x, ulong* values, long* indices, int elements, int width,
+                                int offset, int format, bool maximum)
+    {
+#if !CSXX_SIMT
+        BlockRead(x,elements,2);
+        BlockWrite(values,elements);
+        BlockWrite(indices,elements);
+        if (threadIdx.x != 0) return;
+#endif
+        int start = (blockIdx.x+offset)*width;
+        int carry = 0;
+        for (long first = 0; first < width; first += PrefixStride())
+        {
+            long column = first+threadIdx.x;
+            int at = column < width ? (int)column : 0;
+            int best = PrefixWinner(x[start+carry],x[start+at],at,carry,format,maximum);
+            carry = PrefixCarry(best);
+            if (column < width)
+            {
+                values[start+at] = x[start+best];
+                indices[start+at] = best;
+            }
+        }
+    }
+
+    private static int PrefixStride()
+    {
+#if CSXX_SIMT
+        return 32;
+#else
+        return 1;
+#endif
+    }
+
+    private static int PrefixCarry(int best)
+    {
+#if CSXX_SIMT
+        return __shfl_sync(0xffffffffu,best,31);
+#else
+        return best;
+#endif
+    }
+
+    private static int PrefixWinner(ulong previous, ulong current, int column, int carry, int format, bool maximum)
+    {
+        int best = column;
+        if (threadIdx.x == 0 && !PreferLatest(previous,current,format,maximum))
+        {
+            best = carry;
+            current = previous;
+        }
+#if CSXX_SIMT
+        // All 32 lanes participate, including the unused tail. Only the
+        // first lane consumes the previous chunk's winner.
+        for (int gap = 1; gap < 32; gap *= 2)
+        {
+            ulong earlier = __shfl_up_sync(0xffffffffu,current,gap);
+            int index = __shfl_up_sync(0xffffffffu,best,gap);
+            if (threadIdx.x >= gap && !PreferLatest(earlier,current,format,maximum))
+            {
+                current = earlier;
+                best = index;
+            }
+        }
+#endif
+        return best;
+    }
+
+    // A prefix winner owns a contiguous interval beginning at its own
+    // column. Only its lane reduces those elements. Other lanes write zero.
+    public static void PrefixBackward32(float* grad, long* indices, float* result, int elements,
+                                        int width, int offset)
+    {
+        BlockRead(grad,elements);
+        BlockRead(indices,elements);
+        BlockWrite(result,elements);
+        int local = blockIdx.x*blockDim.x+threadIdx.x;
+        if (local >= elements-offset) return;
+        int at = local+offset;
+        int column = at%width;
+        float total = 0.0f;
+        if (indices[at] == column)
+        {
+            int limit = at-column+width;
+            total = grad[at];
+            for (int i = at+1; i < limit && indices[i] == column; i++) total += grad[i];
+        }
+        result[at] = total;
+    }
+
+    public static void PrefixBackward64(double* grad, long* indices, double* result, int elements,
+                                        int width, int offset)
+    {
+        BlockRead(grad,elements);
+        BlockRead(indices,elements);
+        BlockWrite(result,elements);
+        int local = blockIdx.x*blockDim.x+threadIdx.x;
+        if (local >= elements-offset) return;
+        int at = local+offset;
+        int column = at%width;
+        double total = 0.0;
+        if (indices[at] == column)
+        {
+            int limit = at-column+width;
+            total = grad[at];
+            for (int i = at+1; i < limit && indices[i] == column; i++) total += grad[i];
+        }
+        result[at] = total;
+    }
+
+    private static bool PreferLatest(ulong earlier, ulong later, int format, bool maximum)
+#else
+namespace TorchSharp;
+internal static partial class IeeeFunctions
+{
+    internal static bool PreferLatest(ulong earlier, ulong later, int format, bool maximum)
+#endif
+    {
+        if (format < 0)
+        {
+            // -1 is unsigned (Byte/Bool). Negated signed widths indicate
+            // two's-complement values whose high storage bit flips order.
+            ulong high = format == -1 ? 0UL : 1UL << (-format-1);
+            ulong a = earlier^high;
+            ulong b = later^high;
+            return maximum ? b >= a : b <= a;
+        }
+        ulong sign = WordSign(format);
+        ulong infinity = WordInfinity(format);
+        ulong x = earlier & (sign-1UL);
+        ulong y = later & (sign-1UL);
+        if (y > infinity) return true;
+        if (x > infinity) return false;
+        if (earlier == later || (x == 0UL && y == 0UL)) return true;
+        bool less = ((earlier^later)&sign) != 0UL ? (earlier&sign) != 0UL :
+            ((earlier&sign) != 0UL ? x > y : x < y);
+        return maximum == less;
+    }
+}

@@ -3542,3 +3542,10 @@ int sum = __reduce_add_sync(mask, value);
 - [采样算子](../libraries/TorchSharp/Calculus.csxx) 复用切片、拼接和归约。`diff` 对布尔输入使用异或，零阶返回独立副本，阶数达到采样长度时只构造空视图及其梯度边。`gradient` 支持有符号的整数等距步长、按给定顺序的多轴、中心差分和一阶或二阶单侧边界。上游两个重载均标记为未实现，见 [TorchSharp 源码](https://github.com/dotnet/TorchSharp/blob/8f4def03b641b6753f18076aa5438f8eaaef2d30/src/TorchSharp/Tensor/torch.PointwiseOps.cs#L940)。本库在单轴重载上使用 `OverloadResolutionPriority(1)`，让只传张量、步长或命名参数 `edge_order` 时保持无歧义，显式 `dims` 仍选多轴重载。
 - 等距积分扣除两个半端点。变距积分对坐标做差，保持坐标反向边。`nanmean` 以整数统计有效元素，半精度除法前把计数提升到 Float32。只把 NaN 改成零，保留正负无穷。[反向](../libraries/TorchSharp/Autograd.csxx) 乘有效掩码，确保全缺失行中无穷乘零得 NaN。
 - [专项用例](../tests/gpu/TorchCalculus.csxx) 核对非等距积分对两组输入的偏导、边界斜率、零阶副本、超长差分和 65,536 个半精度样本。`sample_calculus` 逐项对照四种实浮点格式以及布尔、整数和复数样本。原生与 CPU 模拟设备各通过 103 个张量、944 个值，最大绝对误差为零。
+
+## P0.136　前缀极值、重复索引与宽类型归约
+
+- [极值前向](../libraries/TorchSharp/Kernels.Prefix.Shared.csxx) 在 8、16、32、64 位存储字上决定胜者。整数把符号位翻转后比较无符号大小，浮点单独处理符号、零、无穷和 NaN。相等时取后者。SIMT 使用五次 `__shfl_up_sync` 同步传播值与列号，每 32 列传递一次胜者。末尾不足 32 列时全体线程仍参与同步。
+- [反向](../libraries/TorchSharp/PrefixExtrema.csxx) 使用前缀索引的连续性。位置 j 只有在它第一次出现时成为胜者，后续若被替换就不会再次胜出。每个胜者负责一段上游梯度，其余位置写零。总工作量随元素数线性增长。构建高阶导数图时采用可记录的 `scatter_add`。非末轴若将索引整理为另一个连续副本，需要同时保留返回值的版本。
+- [宽类型归约](../libraries/TorchSharp/Kernels.WideReduction.csxx) 按最多 512 个元素拆分。输入为 Bool、Byte、Int8、Int16、Int32、Int64 或 Float64。后续轮次按行处理临时数组，交替复用两个工作区。无符号加法保留模 2⁶⁴ 的低位。双精度均值只在最终输出除以原始长度。分段可能改变浮点舍入次序。
+- [CSharpX 测试](../tests/gpu/TorchPrefix.csxx) 同时验证驻留、位级边界、跨组重复极值、非末轴改写、二阶反向和多轮整数溢出。[AIV 模型](../tests/gpu/prefix_block.cpp) 执行实际生成的 A2 和 A3 内核，在 1、3、7、32 个核心上逆序调度。`prefix_extrema` 在原生和 CPU 模拟设备各检查 73 个张量、14,802 个值，最大绝对误差为零。SM80 汇编检查覆盖 464 个入口。模型和 PTX 检查不提供真机性能数据。

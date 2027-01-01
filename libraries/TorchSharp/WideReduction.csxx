@@ -1,0 +1,74 @@
+#if CSXX_GPU_HOST
+using System;
+
+namespace TorchSharp;
+
+public static partial class torch
+{
+    public partial class Tensor
+    {
+        // Inputs use their physical element widths. Later passes consume
+        // signed 64-bit sums modulo 2^64, or true binary64 partials.
+        private void ReduceWide(Tensor result, int width, int stride, bool mean)
+        {
+            bool own = !DisposeScope.Active;
+            DisposeScope scope = own ? torch.NewDisposeScope() : null;
+            try
+            {
+                int rows = result.count;
+                int elements = count;
+                int divisor = mean ? width : 1;
+                ScalarType kind = dtype;
+                nint source = DisposeScope.Input(this,0);
+                nint destination = DisposeScope.Output((ulong)result.nbytes,out long owner);
+                int slot = 4;
+                while (true)
+                {
+                    int parts = (width-1)/512+1;
+                    int outputs = rows*parts;
+                    nint dst = parts == 1 ? destination : DisposeScope.Workspace(slot,(ulong)outputs*8UL);
+                    int offset = 0;
+                    while (offset < outputs)
+                    {
+#if CSXX_ASCEND_A2 || CSXX_ASCEND_A3
+                        // Independent output regions are assigned to AIV cores.
+                        int threads = 8;
+#else
+                        int threads = 128;
+#endif
+                        int n = Math.Min(65535*threads,outputs-offset);
+                        int blocks = (n+threads-1)/threads;
+                        nint stream = DisposeScope.BeginDispatch();
+                        int rc;
+                        if (kind == float64)
+                            rc = Kernels.ReduceF64(blocks,threads,source,dst,elements,outputs,width,stride,parts,
+                                                   offset,parts == 1 ? divisor : 1,stream);
+                        else if (kind == ScalarType.Int64)
+                            rc = Kernels.ReduceI64(blocks,threads,source,dst,elements,outputs,width,stride,parts,offset,stream);
+                        else if (kind == ScalarType.Int32)
+                            rc = Kernels.ReduceI32(blocks,threads,source,dst,elements,outputs,width,stride,parts,offset,stream);
+                        else if (kind == ScalarType.Int16)
+                            rc = Kernels.ReduceI16(blocks,threads,source,dst,elements,outputs,width,stride,parts,offset,stream);
+                        else if (kind == ScalarType.Int8)
+                            rc = Kernels.ReduceI8(blocks,threads,source,dst,elements,outputs,width,stride,parts,offset,stream);
+                        else
+                            rc = Kernels.ReduceU8(blocks,threads,source,dst,elements,outputs,width,stride,parts,offset,stream);
+                        Cuda.Check(rc);
+                        offset += n;
+                    }
+                    if (parts == 1) break;
+                    width = parts;
+                    elements = outputs;
+                    stride = 1;
+                    slot = slot == 4 ? 5 : 4;
+                    source = dst;
+                    kind = result.dtype;
+                }
+                result.AttachDevice(destination,owner);
+                if (own) result.DetachFromDisposeScope();
+            }
+            finally { if (own) scope.Dispose(); }
+        }
+    }
+}
+#endif

@@ -1349,3 +1349,11 @@ fn sampled_data_preserves_boundary_stencils_nonuniform_grids_and_missing_gradien
         "Torch calculus passed\n"
     );
 }
+
+#[test]
+fn prefix_extrema_retain_exact_words_latest_ties_and_repeated_adjoints() {
+    assert_eq!(
+        run(include_str!("gpu/TorchPrefix.csxx"), true),
+        "Torch prefix extrema passed\n"
+    );
+}

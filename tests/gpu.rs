@@ -3924,6 +3924,15 @@ Console.WriteLine(errors);
     );
     fs::write(
         root.join("Program.csxx"),
+        include_str!("gpu/TorchPrefix.csxx"),
+    )
+    .unwrap();
+    assert_eq!(
+        success(gpu("run", root, &backend).arg("--release")),
+        "Torch prefix extrema passed\n"
+    );
+    fs::write(
+        root.join("Program.csxx"),
         include_str!("gpu/TorchMasks.csxx"),
     )
     .unwrap();
@@ -7292,6 +7301,70 @@ fn generated_binary64_expressions_match_host_bits_and_rounding() {
             "315876 binary64 pairs passed\n",
             "{backend}"
         );
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn prefix_and_wide_reductions_run_generated_dma_in_reversed_core_order() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let source = root.join("Kernels.csxx");
+    fs::copy("libraries/TorchSharp/Kernels.Prefix.Shared.csxx", &source).unwrap();
+    for part in ["Kernels.Ieee.Shared.csxx", "Kernels.WideReduction.csxx"] {
+        fs::copy(
+            Path::new("libraries/TorchSharp").join(part),
+            root.join(part),
+        )
+        .unwrap();
+    }
+    let clang = std::env::var_os("CSXX_CLANG").unwrap_or_else(|| "clang++".into());
+    for backend in ["ascend-a2", "ascend-a3"] {
+        let plan: serde_json::Value =
+            serde_json::from_str(&success(&mut gpu("plan", &source, backend))).unwrap();
+        for entry in [
+            "Prefix8",
+            "Prefix16",
+            "Prefix32",
+            "Prefix64",
+            "PrefixBackward32",
+            "PrefixBackward64",
+            "ReduceU8",
+            "ReduceI8",
+            "ReduceI16",
+            "ReduceI32",
+            "ReduceI64",
+            "ReduceF64",
+        ] {
+            assert_eq!(
+                plan["dispatch"][entry], "ascend-block-dma",
+                "{backend} {entry}"
+            );
+        }
+        let emitted = success(&mut gpu("emit", &source, backend));
+        let mut body = emitted[emitted.find("struct GpuDim").unwrap()..].to_owned();
+        while let Some(start) = body.find("extern \"C\" int gpu_launch_") {
+            let end = start + body[start..].find("\n}\n").unwrap() + 3;
+            body.replace_range(start..end, "");
+        }
+        fs::write(root.join("prefix_block.hpp"), body).unwrap();
+        let exe = root.join("prefix_block");
+        success(
+            Command::new(&clang)
+                .args([
+                    "--driver-mode=g++",
+                    "-std=c++17",
+                    "-Werror",
+                    "-ffp-contract=off",
+                    "-O2",
+                    "-I",
+                ])
+                .arg(root)
+                .arg("tests/gpu/prefix_block.cpp")
+                .arg("-o")
+                .arg(&exe),
+        );
+        success(&mut Command::new(exe));
     }
 }
 

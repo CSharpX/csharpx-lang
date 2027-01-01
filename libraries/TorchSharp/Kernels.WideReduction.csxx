@@ -1,0 +1,108 @@
+#if CSXX_GPU
+static unsafe partial class Kernels
+{
+    // One output per logical lane. Split long rows in 512-element pieces
+    // and store partials in row-major order for the following pass.
+    public static void ReduceU8(byte* x, ulong* result, int elements, int outputs, int width,
+                                 int stride, int parts, int offset)
+    {
+        BlockRead(x,elements);
+        BlockWrite(result,outputs);
+        int local = blockIdx.x*blockDim.x+threadIdx.x;
+        if (local >= outputs-offset) return;
+        int at = offset+local;
+        int row = at/parts;
+        int start = (row/stride)*width*stride + row%stride;
+        int first = (at%parts)*512;
+        int count = width-first < 512 ? width-first : 512;
+        ulong sum = 0UL;
+        for (int j = 0; j < count; j++) sum += (ulong)x[start+(first+j)*stride];
+        result[at] = sum;
+    }
+
+    public static void ReduceI8(sbyte* x, ulong* result, int elements, int outputs, int width,
+                                 int stride, int parts, int offset)
+    {
+        BlockRead(x,elements);
+        BlockWrite(result,outputs);
+        int local = blockIdx.x*blockDim.x+threadIdx.x;
+        if (local >= outputs-offset) return;
+        int at = offset+local;
+        int row = at/parts;
+        int start = (row/stride)*width*stride + row%stride;
+        int first = (at%parts)*512;
+        int count = width-first < 512 ? width-first : 512;
+        ulong sum = 0UL;
+        for (int j = 0; j < count; j++) sum += (ulong)x[start+(first+j)*stride];
+        result[at] = sum;
+    }
+
+    public static void ReduceI16(short* x, ulong* result, int elements, int outputs, int width,
+                                 int stride, int parts, int offset)
+    {
+        BlockRead(x,elements);
+        BlockWrite(result,outputs);
+        int local = blockIdx.x*blockDim.x+threadIdx.x;
+        if (local >= outputs-offset) return;
+        int at = offset+local;
+        int row = at/parts;
+        int start = (row/stride)*width*stride + row%stride;
+        int first = (at%parts)*512;
+        int count = width-first < 512 ? width-first : 512;
+        ulong sum = 0UL;
+        for (int j = 0; j < count; j++) sum += (ulong)x[start+(first+j)*stride];
+        result[at] = sum;
+    }
+
+    public static void ReduceI32(int* x, ulong* result, int elements, int outputs, int width,
+                                 int stride, int parts, int offset)
+    {
+        BlockRead(x,elements);
+        BlockWrite(result,outputs);
+        int local = blockIdx.x*blockDim.x+threadIdx.x;
+        if (local >= outputs-offset) return;
+        int at = offset+local;
+        int row = at/parts;
+        int start = (row/stride)*width*stride + row%stride;
+        int first = (at%parts)*512;
+        int count = width-first < 512 ? width-first : 512;
+        ulong sum = 0UL;
+        for (int j = 0; j < count; j++) sum += (ulong)x[start+(first+j)*stride];
+        result[at] = sum;
+    }
+
+    public static void ReduceI64(long* x, ulong* result, int elements, int outputs, int width,
+                                 int stride, int parts, int offset)
+    {
+        BlockRead(x,elements);
+        BlockWrite(result,outputs);
+        int local = blockIdx.x*blockDim.x+threadIdx.x;
+        if (local >= outputs-offset) return;
+        int at = offset+local;
+        int row = at/parts;
+        int start = (row/stride)*width*stride + row%stride;
+        int first = (at%parts)*512;
+        int count = width-first < 512 ? width-first : 512;
+        ulong sum = 0UL;
+        for (int j = 0; j < count; j++) sum += (ulong)x[start+(first+j)*stride];
+        result[at] = sum;
+    }
+
+    public static void ReduceF64(double* x, double* result, int elements, int outputs, int width,
+                                 int stride, int parts, int offset, int divisor)
+    {
+        BlockRead(x,elements);
+        BlockWrite(result,outputs);
+        int local = blockIdx.x*blockDim.x+threadIdx.x;
+        if (local >= outputs-offset) return;
+        int at = offset+local;
+        int row = at/parts;
+        int start = (row/stride)*width*stride + row%stride;
+        int first = (at%parts)*512;
+        int count = width-first < 512 ? width-first : 512;
+        double sum = 0.0;
+        for (int j = 0; j < count; j++) sum += x[start+(first+j)*stride];
+        result[at] = divisor == 1 ? sum : sum/(double)divisor;
+    }
+}
+#endif

@@ -1,0 +1,155 @@
+using System;
+
+namespace TorchSharp;
+
+public static partial class torch
+{
+    public static (Tensor values, Tensor indices) cummax(Tensor input, long dim) => input.PrefixExtrema(dim,true);
+    public static (Tensor values, Tensor indices) cummin(Tensor input, long dim) => input.PrefixExtrema(dim,false);
+
+    public partial class Tensor
+    {
+        public (Tensor values, Tensor indexes) cummax(long dim) => PrefixExtrema(dim,true);
+        public (Tensor values, Tensor indexes) cummin(long dim) => PrefixExtrema(dim,false);
+
+        internal (Tensor, Tensor) PrefixExtrema(long dim, bool maximum)
+        {
+            if (is_complex() || is_quantized())
+                throw new ArgumentException("Cumulative extrema require real non-quantized input.");
+            var plan = new ReductionPlan(dimensions,new long[] {dim},false);
+            Tensor matrix = plan.Matrix(this);
+            Tensor values = new Tensor(matrix.dimensions,dtype);
+            Tensor ids = new Tensor(matrix.dimensions,int64);
+            values.version.Placement = version.Placement;
+            ids.version.Placement = version.Placement;
+            int format = is_floating_point() ? WordFormat(dtype) :
+                (dtype == ScalarType.Byte || dtype == ScalarType.Bool ? -1 : -(int)element_size()*8);
+            if (count != 0)
+            {
+#if CSXX_GPU_HOST
+                if (Accelerate(matrix)) matrix.PrefixDevice(values,ids,format,maximum);
+                else
+#endif
+                matrix.PrefixHost(values,ids,format,maximum);
+            }
+            values = Track(values,Op.PrefixExtrema,matrix);
+            values.SaveAuxiliary(ids);
+            Tensor output = plan.Restore(values,dimensions);
+            Tensor positions = plan.Restore(ids,dimensions);
+            // A non-last axis may require materializing the public layout.
+            // Backward must also diagnose mutations to that returned copy.
+            if (values.history != null && positions.version != ids.version)
+            {
+                positions.SaveForBackward();
+                values.history.SavedTensors = new Tensor[] {positions};
+                values.history.SavedVersions = new long[] {positions.Revision};
+            }
+#if CSXX_GPU_HOST
+            if (positions.is_device_resident) positions.version.IndexLimit = plan.Width;
+#endif
+            return (output,positions);
+        }
+
+        private void PrefixHost(Tensor values, Tensor ids, int format, bool maximum)
+        {
+            EnsureHost(false);
+            int width = (int)size(1);
+            ulong mask = format < -1 ? ulong.MaxValue >> (64+format) : ulong.MaxValue;
+            for (int start = 0; start < count; start += width)
+            {
+                ulong best = 0UL;
+                int winner = 0;
+                for (int j = 0; j < width; j++)
+                {
+                    int at = Address(start+j);
+                    ulong current = format < 0 ? (ulong)ReadInteger(at)&mask : FloatingWord(at,format);
+                    if (j == 0 || IeeeFunctions.PreferLatest(best,current,format,maximum))
+                    {
+                        winner = j;
+                        best = current;
+                    }
+                    values.CopyElement(this,Address(start+winner),start+j);
+                    ids.version.Longs[start+j] = winner;
+                }
+            }
+        }
+
+        private static Tensor PrefixAdjoint(Tensor input, Tensor g, Tensor ids)
+        {
+#if CSXX_GPU_HOST
+            if (!GradMode.Enabled && input.count != 0 && Accelerate(input))
+            {
+                ScalarType type = input.dtype == float64 ? float64 : float32;
+                Tensor delta = new Tensor(input.dimensions,type);
+                delta.version.Placement = input.version.Placement;
+                Tensor grad = g.CastData(type);
+                int width = (int)input.size(1);
+                bool own = !DisposeScope.Active;
+                DisposeScope scope = own ? torch.NewDisposeScope() : null;
+                try
+                {
+                    nint source = DisposeScope.Input(grad,0);
+                    nint index = DisposeScope.Input(ids,1);
+                    nint dst = DisposeScope.Output((ulong)delta.nbytes,out long owner);
+                    int offset = 0;
+                    while (offset < input.count)
+                    {
+                        int n = Math.Min(65535*128,input.count-offset);
+                        int blocks = (n+127)/128;
+                        nint stream = DisposeScope.BeginDispatch();
+                        int rc = type == float64
+                            ? Kernels.PrefixBackward64(blocks,128,source,index,dst,input.count,width,offset,stream)
+                            : Kernels.PrefixBackward32(blocks,128,source,index,dst,input.count,width,offset,stream);
+                        Cuda.Check(rc);
+                        offset += n;
+                    }
+                    delta.AttachDevice(dst,owner);
+                    if (own) delta.DetachFromDisposeScope();
+                }
+                finally { if (own) scope.Dispose(); }
+                return delta;
+            }
+#endif
+            return torch.zeros_like(input,dtype:g.dtype).scatter_add(1,ids,g);
+        }
+
+#if CSXX_GPU_HOST
+        private void PrefixDevice(Tensor values, Tensor ids, int format, bool maximum)
+        {
+            int rows = (int)size(0);
+            int width = (int)size(1);
+            int bytes = (int)element_size();
+            bool own = !DisposeScope.Active;
+            DisposeScope scope = own ? torch.NewDisposeScope() : null;
+            try
+            {
+                nint x = DisposeScope.Input(this,0);
+                nint dst = DisposeScope.Output((ulong)values.nbytes,out long owner);
+                nint index = DisposeScope.Output((ulong)ids.nbytes,out long indexOwner);
+                int offset = 0;
+                while (offset < rows)
+                {
+                    int blocks = Math.Min(65535,rows-offset);
+                    nint stream = DisposeScope.BeginDispatch();
+                    int rc;
+                    if (bytes == 8) rc = Kernels.Prefix64(blocks,32,x,dst,index,count,width,offset,format,maximum,stream);
+                    else if (bytes == 4) rc = Kernels.Prefix32(blocks,32,x,dst,index,count,width,offset,format,maximum,stream);
+                    else if (bytes == 2) rc = Kernels.Prefix16(blocks,32,x,dst,index,count,width,offset,format,maximum,stream);
+                    else rc = Kernels.Prefix8(blocks,32,x,dst,index,count,width,offset,format,maximum,stream);
+                    Cuda.Check(rc);
+                    offset += blocks;
+                }
+                values.AttachDevice(dst,owner);
+                ids.AttachDevice(index,indexOwner);
+                ids.version.IndexLimit = width;
+                if (own)
+                {
+                    values.DetachFromDisposeScope();
+                    ids.DetachFromDisposeScope();
+                }
+            }
+            finally { if (own) scope.Dispose(); }
+        }
+#endif
+    }
+}

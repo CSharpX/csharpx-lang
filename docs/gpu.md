@@ -371,6 +371,12 @@ detaching it first.
   and a backward recurrence for gradients, including inputs with multiple zeros.
   An explicit `create_graph:true` builds a differentiable graph per column.
   See [the tests](../tests/gpu/TorchScans.csxx) for zero and empty inputs.
+- [Cumulative extrema](../libraries/TorchSharp/PrefixExtrema.csxx) return
+  values and Int64 indices for `cummin` and `cummax`. The latest equal
+  sample wins, including signed zeros. The latest NaN wins over every
+  non-NaN. A 32-lane SIMT scan passes the winning index between chunks.
+  A2/A3 split rows across AIV cores. Each winner owns an interval of
+  output gradients. Its lane sums the interval without atomic writes.
 - [Sampled data](../libraries/TorchSharp/Calculus.csxx) includes `diff` with
   optional endpoints, `gradient` with uniform signed integer spacing, first-
   and second-order edge stencils, `trapezoid`, `trapz` and `cumulative_trapezoid`.
@@ -606,6 +612,11 @@ detaching it first.
   first and last axes in one pass after packing when necessary. Repeated
   axes are rejected. Empty dimension lists reduce all axes. Integral sums
   default to Int64. For an integral mean, request a floating output type.
+  [Wide reductions](../libraries/TorchSharp/WideReduction.csxx) keep
+  nonempty integer sums and Float64 sums and means on device. Each pass
+  combines up to 512 elements and alternates two scratch buffers. Integer
+  addition wraps modulo 2^64. Reassociation may affect the last bits of
+  floating sums. Only the last pass divides by the original sample count.
   An exact `int dim` overload keeps `sum(0)` on axis zero even though
   the integer literal zero can also convert to `ScalarType?`.
   [Log reductions](../libraries/TorchSharp/LogReductions.csxx) provide

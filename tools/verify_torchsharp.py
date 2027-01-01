@@ -5467,6 +5467,51 @@ def sample_calculus(s):
     s.check("calcComplexDiff","calcCx.diff(2)",torch.diff(c,2))
 
 
+def prefix_extrema(s):
+    # Repeated ties at 31/32/33 and a second partial warp. A leading NaN
+    # wins until another NaN replaces it, including across a chunk boundary.
+    for i,d in enumerate((torch.float32,torch.float64,torch.float16,torch.bfloat16,torch.int64,
+                          torch.int32,torch.int16,torch.int8,torch.uint8,torch.bool)):
+        z=f"pref{i}"
+        data=torch.arange(3*67).reshape(3,67)
+        data=((data*17)%23-11).to(d)
+        if d.is_floating_point:
+            data[0,:7]=torch.tensor([0.,-0.,0.,3.,-2.,math.inf,-math.inf],dtype=d)
+            data[1,0]=math.nan
+            data[1,31:34]=math.nan
+            data[1,64]=math.nan
+            data[2,:]=torch.arange(67,dtype=d)%6
+            data[2,31:34]=10
+        elif d == torch.bool:
+            data=torch.arange(201).reshape(3,67)%7 < 4
+        else:
+            limit=torch.iinfo(d)
+            data[0,30:34]=limit.max
+            data[1,30:34]=limit.min
+            data[2,0]=limit.max-1
+            data[2,-1]=limit.max
+        x=s.tensor(z+"X",data,d.is_floating_point,d)
+        for op in ("cummin","cummax"):
+            fn=getattr(torch,op)
+            v,k=fn(x,-1)
+            key=z+op
+            s.line(f"var {key}={op}({z}X,-1);")
+            if d.is_floating_point:
+                s.check_words(key+"V",key+".values",v)
+                expected=torch.autograd.grad(v.sum(),x)[0]
+                s.check(key+"G",f"autograd.grad(new Tensor[]{{{key}.values.sum()}},new Tensor[]{{{z}X}})[0]",expected)
+            else:
+                s.check(key+"V",key+".values",v)
+            s.check(key+"I",key+".indices",k)
+            s.check(key+"T",f"{z}X.t().{op}(0).indexes",k.T)
+    a=s.tensor("prefixScalar",-3.)
+    compare_vjp(s,"prefScalar","prefixScalar.cummax(-1).values",a.cummax(-1).values,{"prefixScalar":a})
+    a=s.tensor("prefEmpty",torch.empty(3,0,5))
+    s.check("prefEmptyIndices","prefEmpty.cummin(1).indexes",a.cummin(1).indices)
+    u=s.tensor("prefNonLast",torch.arange(2*5*3).reshape(2,5,3)%7)
+    compare_vjp(s,"prefAxis","cummin(prefNonLast,1).values",u.cummin(1).values,{"prefNonLast":u})
+
+
 GROUPS = (
     matmul,
     calculus,
@@ -5613,6 +5658,7 @@ GROUPS = (
     binary_exponents,
     log_pairs,
     sample_calculus,
+    prefix_extrema,
 )
 
 

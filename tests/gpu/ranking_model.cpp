@@ -462,7 +462,91 @@ static void grid_sample(int rank,int mode,int pad,bool align) {
     assert(output[M]==-21 && delta[N]==-21 && dcoords[Q]==-21);
 }
 
+// Run both physical index widths, optional GM ranges, a tail spanning
+// several vector cores, and the private single-core atomic scatter.
+static void bags(int mode, int precision, bool narrow, bool fixed) {
+    constexpr int B=5, W=131, R=6, N=15, M=B*W, V=R*W;
+    static __gm__ uint16_t packed[V];
+    static __gm__ float sample[N], ds[N+1];
+    static __gm__ int32_t token[N], shortOff[B], winners[M+1], freq[R];
+    static __gm__ int64_t off[B];
+    const int x[N] = {0,2,2, 1,1,1, 4,5,2, 2,0,3, 4,4,5};
+    const int bounds[B+1]={0,3,6,6,11,N};
+    const bool weighted=mode==0, scale=mode==1, save=mode==2;
+    int stride=fixed?3:0;
+    int counts[R]={};
+    for (int r=0;r<R;r++) freq[r]=0;
+    for (int t=0;t<N;t++) {
+        ids[t]=token[t]=x[t];
+        sample[t]=(t%7-3)*.25f;
+        if (x[t]!=1) counts[x[t]]++;
+    }
+    for (int i=0;i<B;i++) off[i]=shortOff[i]=bounds[i];
+    for (int i=0;i<V;i++) {
+        input[i]=float(((i/W)%2)*2-i%5-4);
+        packed[i]=precision==1?csxx_f32_f16(input[i]):csxx_f32_bf16(input[i]);
+        delta[i]=0;
+    }
+    for (int i=0;i<M;i++) grad[i]=(i%5-2)*.5f;
+    delta[V]=output[M]=ds[N]=-101;
+    winners[M]=-102;
+    auto wide=narrow?nullptr:ids;
+    auto small=narrow?token:nullptr;
+    auto wideOffsets=narrow||fixed?nullptr:off;
+    auto smallOffsets=narrow&&!fixed?shortOff:nullptr;
+    auto full=precision?nullptr:input;
+    auto low=precision?packed:nullptr;
+    auto weightedInput=weighted?sample:nullptr;
+    auto selected=save?winners:nullptr;
+    distributed(5,save?2*M:M,partitioned_BagReduce,full,low,wide,small,
+        wideOffsets,smallOffsets,weightedInput,output,selected,
+        R,W,B,N,1,mode,stride,precision,narrow,weighted,scale,save,0,(M+255)/256,1,1,256,1,1);
+    if (scale) {
+        serial_BagFrequency(wide,small,freq,R,W,B,N,1,mode,stride,precision,
+                            narrow,weighted,scale,save,0,1,1,1,256,1,1);
+        for (int i=0;i<R;i++) assert(freq[i]==counts[i]);
+    }
+    serial_BagScatter(selected,wide,small,wideOffsets,smallOffsets,weightedInput,
+        scale?freq:nullptr,grad,delta,R,W,B,N,1,mode,stride,precision,narrow,weighted,
+        scale,save,0,(M+255)/256,1,1,256,1,1);
+    if (weighted) distributed(3,N,partitioned_BagSampleGrad,full,low,wide,small,
+        wideOffsets,smallOffsets,grad,ds,R,W,B,N,1,mode,stride,precision,narrow,
+        weighted,scale,save,0,1,1,1,256,1,1);
+    float dw[V]={}, dots[N]={};
+    for (int b=0;b<B;b++) {
+        int start=fixed?3*b:bounds[b], stop=fixed?start+3:bounds[b+1];
+        for (int d=0;d<W;d++) {
+            float result=0;
+            int count=0,winner=-1;
+            for (int j=start;j<stop;j++) if (x[j]!=1) {
+                float a=input[x[j]*W+d];
+                if (save) {
+                    if (winner<0||a>result) { result=a; winner=x[j]; }
+                } else result+=a*(weighted?sample[j]:1.f);
+                count++;
+            }
+            if (scale&&count) result/=count;
+            int pos=b*W+d;
+            assert(std::abs(output[pos]-result)<2.e-6f);
+            if (save) {
+                assert(winners[pos]==winner);
+                if (winner>=0) dw[winner*W+d]+=grad[pos];
+            } else for (int j=start;j<stop;j++) if (x[j]!=1) {
+                int k=x[j]*W+d;
+                dw[k]+=scale?grad[pos]/count/counts[x[j]]:grad[pos]*sample[j];
+                dots[j]+=grad[pos]*input[k];
+            }
+        }
+    }
+    for (int i=0;i<V;i++) assert(std::abs(delta[i]-dw[i])<2.e-6f);
+    if (weighted) for (int j=0;j<N;j++) assert(ds[j]==dots[j]);
+    assert(output[M]==-101 && delta[V]==-101 && winners[M]==-102 && ds[N]==-101);
+}
+
 int main() {
+    for (int mode : {0,1,2}) for (int precision : {0,1,2})
+        for (bool narrow : {false,true}) for (bool fixed : {false,true})
+            bags(mode,precision,narrow,fixed);
     for (int rank : {2,3}) for (int mode : {0,2,3})
         if (rank==2 || mode!=3)
             for (int pad : {0,1,2}) for (bool align : {false,true}) grid_sample(rank,mode,pad,align);

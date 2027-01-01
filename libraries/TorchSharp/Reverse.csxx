@@ -123,9 +123,15 @@ public static partial class torch
                 for (int i = 0; i < node.SavedTensors.Length; i++)
                     if (node.SavedTensors[i].version.Value != node.SavedVersions[i])
                         throw new InvalidOperationException("A saved tensor required for backward was modified in place.");
-            // Embedding stores row coordinates only. A subsequent max_norm
-            // pass may legitimately rescale the shared weight before backward.
-            if ((node.Kind != Op.Embedding && node.Left.version.Value != node.LeftVersion) ||
+            // Metadata-only aliases need their geometry, not the original
+            // storage values. Downstream operations still validate their own
+            // saved versions, including when max_norm updated a shared view.
+            if ((node.Kind==Op.View || node.Kind==Op.Permute || node.Kind==Op.Slice || node.Kind==Op.Expand) &&
+                node.Left.version==version) return;
+            // A bag retains max winners. Only the gradient of per-sample
+            // weights reads the table. Plain embedding stores coordinates.
+            bool needsLeft = node.Kind!=Op.Embedding && (node.Kind!=Op.EmbeddingBag || node.NeedRight);
+            if ((needsLeft && node.Left.version.Value != node.LeftVersion) ||
                 (node.Auxiliary is not null && node.Auxiliary.version.Value != node.AuxiliaryVersion) ||
                 (node.Right is not null && node.Right.version.Value != node.RightVersion) ||
                 version.Value != node.OutputVersion)

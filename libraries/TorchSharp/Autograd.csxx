@@ -49,6 +49,7 @@ internal sealed class GradNode
     internal PoolPlan Pool;
     internal ResizePlan Resize;
     internal GridPlan Grid;
+    internal BagPlan Bag;
     internal ActivationRule Activation;
     internal Tensor Left;
     internal Tensor Right;
@@ -272,6 +273,9 @@ public static partial class torch
             Op op = node.Kind;
             if (op == Op.Unfold || op == Op.Fold) return g.Columns(node.Window, op == Op.Unfold);
             if (op == Op.Resize || op == Op.ResizeBackward) return g.Resample(node.Resize,op == Op.Resize);
+            if (op == Op.EmbeddingBag) return x.BagMap(node.Bag,y,g,right ? 2 : 1);
+            if (op == Op.BagDerivative)
+                throw new InvalidOperationException("A second derivative is unavailable for embedding_bag.");
             if (op == Op.GridSample) return x.GridMap(y,g,node.Grid,right ? 2 : 1);
             if (op == Op.GridDerivative)
                 throw new InvalidOperationException("A second derivative is unavailable for grid_sample.");

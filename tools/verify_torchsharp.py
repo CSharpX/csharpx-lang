@@ -3380,6 +3380,71 @@ def grid_sampling(s):
         s.check(z+"DQ",z+"Grad[1]",dg)
 
 
+def embedding_bags(s):
+    # Repeated tokens, all-negative columns, tied maxima and a padding row
+    # whose values are nonzero exercise both scatter and winner selection.
+    table = [[3., -4., 2.], [6., 5., -2.], [3., -2., 0.], [-2., -6., 3.], [-1., -5., 3.]]
+    for i, (mode, weighted, scale, last, dense, dtype) in enumerate([
+            ("sum", False, False, False, False, torch.float32),
+            ("mean", False, True, True, False, torch.float32),
+            ("max", False, False, False, False, torch.float32),
+            ("sum", True, True, True, False, torch.float32),
+            ("sum", True, False, False, True, torch.float32),
+            ("mean", False, True, False, True, torch.float32),
+            ("max", False, False, True, True, torch.float32),
+            ("sum", True, False, True, False, torch.float64),
+            ("max", False, False, False, False, torch.float64),
+            ("mean", False, False, False, True, torch.float64),
+            ("sum", True, False, False, False, torch.float16),
+            ("max", False, False, True, False, torch.float16),
+            ("sum", True, False, True, False, torch.bfloat16),
+            ("max", False, False, False, True, torch.bfloat16)]):
+        tag = f"eb{i}"
+        kind = torch.int32 if not dense and i%2==0 else torch.int64
+        data = [[0,2,3,4], [1,1,1,1], [2,0,2,1], [4,3,4,4]]
+        x = s.tensor(tag+"I",torch.tensor(data) if dense else torch.tensor(data).flatten(),False,kind)
+        w = s.tensor(tag+"W",table,False,dtype)
+        offsets = None
+        if not dense:
+            offsets = s.tensor(tag+"O",[0,0,4,8,12,12]+([16] if last else []),False,kind)
+        samples = None
+        if weighted:
+            samples = s.tensor(tag+"S",(torch.arange(16)%7-3).reshape(x.shape)*0.25,True,dtype)
+        module = torch.nn.EmbeddingBag.from_pretrained(w,freeze=False,mode=mode,padding_idx=1,
+                   include_last_offset=last,scale_grad_by_freq=scale)
+        y = module(x,offsets,per_sample_weights=samples)
+        seed = s.tensor(tag+"G",torch.arange(y.numel()).reshape(y.shape)%5-2,False,dtype)
+        y.backward(seed)
+        s.line(f"var {tag} = nn.EmbeddingBag_from_pretrained({tag}W,freeze:false,"
+               f"mode:EmbeddingBagMode.{mode.title()},padding_index:1,"
+               f"include_last_offset:{str(last).lower()},scale_grad_by_freq:{str(scale).lower()});")
+        args = [tag+"I"]
+        if not dense or weighted:
+            args.append(tag+"O" if not dense else "null")
+        if weighted:
+            args.append(tag+"S")
+        s.line(f"var {tag}Y = {tag}.call({', '.join(args)});")
+        s.line(f"{tag}Y.backward({tag}G);")
+        s.check(tag,tag+"Y",y)
+        s.check(tag+"DW",tag+".weight.grad",module.weight.grad)
+        if weighted:
+            s.check(tag+"DS",tag+"S.grad",samples.grad)
+
+    # Both the table and token order are strided. Renorm mutates the source.
+    ids = s.tensor("ebFlat", [[0,2],[2,3],[4,3]], False, torch.int64)
+    w = s.tensor("ebStrided",torch.tensor(table).t(),True)
+    y = F.embedding_bag(ids.t(),w.t(),mode="mean",max_norm=1.5,norm_type=1.0,padding_idx=-1)
+    compare_vjp(s,"ebStridedOut","nn.functional.embedding_bag(ebFlat.t(),ebStrided.t(),"
+                "max_norm:1.5,norm_type:1.0,padding_idx:-1)",y,{"ebStrided":w})
+    s.check("ebRenorm","ebStrided",w)
+    flat = s.tensor("ebNone",torch.empty(0),False,torch.int64)
+    offsets = s.tensor("ebStops",[0,0,0],False,torch.int64)
+    w = s.tensor("ebZeroW",table,True)
+    y = F.embedding_bag(flat,w,offsets,mode="max")
+    compare_vjp(s,"ebEmpty","nn.functional.embedding_bag(ebNone,ebZeroW,ebStops,mode:EmbeddingBagMode.Max)",
+                y,{"ebZeroW":w})
+
+
 GROUPS = (
     matmul,
     calculus,
@@ -3468,6 +3533,7 @@ GROUPS = (
     fractional_pooling,
     affine_grids,
     grid_sampling,
+    embedding_bags,
 )
 
 

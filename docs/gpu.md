@@ -563,6 +563,26 @@ frequency table and renormalization run on the host. The dense FP32
 gradient kernel handles padding and frequency divisors in the same pass.
 `sparse:true` raises `NotSupportedException`.
 
+[`nn.EmbeddingBag` and `nn.EmbeddingBag_from_pretrained`](../libraries/TorchSharp/EmbeddingBag.csxx)
+accept fixed-width rows or a flat vector with ordered offsets. Supply an end
+sentinel with `include_last_offset:true`. `EmbeddingBagMode.Mean` excludes
+padding from its divisor. Empty bags return zeros. `Max` saves the first
+winner per column. `Sum` also differentiates `perSampleWeights`. As in the
+[TorchSharp binding](https://github.com/dotnet/TorchSharp/blob/8f4def03b641b6753f18076aa5438f8eaaef2d30/src/TorchSharp/NN/EmbeddingBag.cs),
+negative module `padding_index` disables padding. The additional
+`nn.functional.embedding_bag` interprets `padding_idx:-1` as the last row.
+Int32 and Int64 both work for fixed and variable lengths.
+
+Building on [tile-rs row gathering](https://yijunyu.github.io/ascend-rs-docs/zh/print.html),
+[`BagReduce`](../libraries/TorchSharp/Kernels.csxx) reads selected rows
+directly into a per-column reduction. Device execution avoids the intermediate
+tokens-by-width tensor. FP16, BF16 and FP32 share FP32 accumulation, while
+FP64 uses the host. The backward kernels scatter into a dense table, optionally
+count occurrences for frequency scaling, and compute sample gradients by dot
+product. Arbitrary IDs, offsets and `max_norm` require host validation.
+Fixed-width indices with a proven device range can stay on device. Sparse
+gradients, frequency scaling for max and higher derivatives are unsupported.
+
 Run `csxx run examples/TorchTrain --release` or select a device using
 `csxx gpu run examples/TorchTrain --backend nvidia --release`. The
 [training example](../examples/TorchTrain/Program.csxx) fits a line from zero

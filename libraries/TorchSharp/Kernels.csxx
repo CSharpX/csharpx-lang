@@ -4,6 +4,161 @@ using CSharpX;
 
 static unsafe class Kernels
 {
+    public struct BagShape
+    {
+        public int rows;
+        public int width;
+        public int bags;
+        public int length;
+        public int pad;
+        public int mode;
+        public int stride;
+        public int precision;
+        public bool narrow;
+        public bool weighted;
+        public bool scale;
+        public bool save;
+    }
+
+    // Keep staged pointer accesses in the entry. Helpers only take values.
+    private static int BagIndex(long value, int rows)
+        => value<0L || value>=(long)rows ? -1 : (int)value;
+
+    private static int BagBoundary(long value, int length)
+        => value<0L ? 0 : value>(long)length ? length : (int)value;
+
+    private static float BagLow(ushort word, int precision)
+        => precision==1 ? (float)__ushort_as_half(word) : (float)__ushort_as_bfloat16(word);
+
+    // Each output lane walks one bag. Read only selected vocabulary rows,
+    // including for 16-bit tables. Empty and padding-only bags return zero.
+    public static void BagReduce(float* table, ushort* packed, long* ids, int* shortIds,
+        long* offsets, int* shortOffsets, float* samples, float* output, int* winners, BagShape p, int first)
+    {
+        BlockRead(table,p.precision == 0 ? p.rows*p.width : 0);
+        BlockRead(packed,p.precision == 0 ? 0 : p.rows*p.width);
+        BlockRead(ids,p.narrow ? 0 : p.length);
+        BlockRead(shortIds,p.narrow ? p.length : 0);
+        BlockRead(offsets,p.stride == 0 && !p.narrow ? p.bags : 0);
+        BlockRead(shortOffsets,p.stride == 0 && p.narrow ? p.bags : 0);
+        BlockRead(samples,p.weighted ? p.length : 0);
+        BlockWrite(output,p.bags*p.width);
+        BlockWrite(winners,p.save ? p.bags*p.width : 0);
+        int i = blockIdx.x*blockDim.x + threadIdx.x;
+        if (i >= p.bags*p.width-first) return;
+        i += first;
+        int b = i/p.width;
+        int start = p.stride>0 ? b*p.stride :
+            BagBoundary(p.narrow ? (long)shortOffsets[b] : offsets[b],p.length);
+        int stop = b+1==p.bags ? p.length : p.stride>0 ? start+p.stride :
+            BagBoundary(p.narrow ? (long)shortOffsets[b+1] : offsets[b+1],p.length);
+        float value = 0.0f;
+        int valid = 0;
+        int winner = -1;
+        for (int t=start; t<stop; t++)
+        {
+            int r = BagIndex(p.narrow ? (long)shortIds[t] : ids[t],p.rows);
+            if (r<0 || r==p.pad) continue;
+            int pos = r*p.width+i%p.width;
+            float x = p.precision==0 ? table[pos] : BagLow(packed[pos],p.precision);
+            if (p.mode==2)
+            {
+                if (valid==0 || x>value) { value=x; winner=r; }
+            }
+            else value += p.weighted ? x*samples[t] : x;
+            valid++;
+        }
+        if (p.save) winners[i] = winner;
+        output[i] = p.mode==1 && valid>0 ? value/(float)valid : value;
+    }
+
+    public static void BagFrequency(long* ids, int* shortIds, int* counts, BagShape p, int first)
+    {
+        GridExclusive();
+        int i = blockIdx.x*blockDim.x+threadIdx.x;
+        if (i >= p.length-first) return;
+        int r = BagIndex(p.narrow ? (long)shortIds[i+first] : ids[i+first],p.rows);
+        if (r>=0 && r!=p.pad) atomicAdd(&counts[r],1);
+    }
+
+    public static void BagScatter(int* winners, long* ids, int* shortIds,
+        long* offsets, int* shortOffsets, float* samples, int* counts, float* grad, float* output,
+        BagShape p, int first)
+    {
+        GridExclusive();
+        int i = blockIdx.x*blockDim.x+threadIdx.x;
+        if (i >= p.bags*p.width-first) return;
+        i += first;
+        int b = i/p.width;
+        float g = grad[i];
+        int d = i%p.width;
+        if (p.mode==2)
+        {
+            int winner = winners[i];
+            if (winner>=0 && winner<p.rows) atomicAdd(&output[winner*p.width+d],g);
+            return;
+        }
+        int start = p.stride>0 ? b*p.stride :
+            BagBoundary(p.narrow ? (long)shortOffsets[b] : offsets[b],p.length);
+        int stop = b+1==p.bags ? p.length : p.stride>0 ? start+p.stride :
+            BagBoundary(p.narrow ? (long)shortOffsets[b+1] : offsets[b+1],p.length);
+        if (p.mode==1)
+        {
+            int n = stop-start;
+            if (p.pad>=0)
+                for (int t=start; t<stop; t++)
+                    if (BagIndex(p.narrow ? (long)shortIds[t] : ids[t],p.rows)==p.pad) n--;
+            if (n<=0) return;
+            g /= (float)n;
+        }
+        for (int t=start; t<stop; t++)
+        {
+            int r = BagIndex(p.narrow ? (long)shortIds[t] : ids[t],p.rows);
+            if (r<0 || r==p.pad) continue;
+            float delta = p.weighted ? g*samples[t] : g;
+            if (p.scale) delta /= (float)counts[r];
+            atomicAdd(&output[r*p.width+d],delta);
+        }
+    }
+
+    public static void BagSampleGrad(float* table, ushort* packed, long* ids, int* shortIds,
+        long* offsets, int* shortOffsets, float* grad, float* output, BagShape p, int first)
+    {
+        BlockRead(table,p.precision == 0 ? p.rows*p.width : 0);
+        BlockRead(packed,p.precision == 0 ? 0 : p.rows*p.width);
+        BlockRead(ids,p.narrow ? 0 : p.length);
+        BlockRead(shortIds,p.narrow ? p.length : 0);
+        BlockRead(offsets,p.stride == 0 && !p.narrow ? p.bags : 0);
+        BlockRead(shortOffsets,p.stride == 0 && p.narrow ? p.bags : 0);
+        BlockRead(grad,p.bags*p.width);
+        BlockWrite(output,p.length);
+        int i = blockIdx.x*blockDim.x+threadIdx.x;
+        if (i >= p.length-first) return;
+        i += first;
+        int b = 0;
+        if (p.stride>0) b = i/p.stride;
+        else
+        {
+            int hi = p.bags;
+            while (hi-b>1)
+            {
+                int mid = b+(hi-b)/2;
+                if (BagBoundary(p.narrow ? (long)shortOffsets[mid] : offsets[mid],p.length)<=i) b=mid;
+                else hi=mid;
+            }
+        }
+        int r = BagIndex(p.narrow ? (long)shortIds[i] : ids[i],p.rows);
+        float sum = 0.0f;
+        if (r>=0 && r!=p.pad)
+            for (int d=0; d<p.width; d++)
+            {
+                int pos = r*p.width+d;
+                float x = p.precision==0 ? table[pos] : BagLow(packed[pos],p.precision);
+                sum += x*grad[b*p.width+d];
+            }
+        output[i] = sum;
+    }
+
     public struct SampleGrid
     {
         public int rank;

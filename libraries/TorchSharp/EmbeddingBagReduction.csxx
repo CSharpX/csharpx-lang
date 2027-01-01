@@ -1,0 +1,155 @@
+using System;
+
+namespace TorchSharp;
+
+public static partial class torch
+{
+    public partial class Tensor
+    {
+        // Pass 0 reduces rows, pass 1 scatters into the table and pass 2
+        // computes one dot product per sample. No [tokens,width] expansion.
+        internal Tensor BagMap(BagPlan plan, Tensor samples, Tensor grad, int pass)
+        {
+            int width = (int)size(1);
+            long[] dims = pass==0 ? new long[] { plan.Bags,width } : pass==1 ? shape : samples.shape;
+            int placement = ResolvePlacement(this,samples);
+            bool active = plan.End>0 && plan.Bags>0 && width>0;
+            if (pass==0 && plan.Mode==EmbeddingBagMode.Max && GradMode.Enabled && tracking)
+            {
+                plan.Winners = new Tensor(dims,int32);
+                plan.Winners.version.Placement = placement;
+            }
+            Tensor output;
+#if CSXX_GPU_HOST
+            if (active && HasFloatTile(dtype) && placement>=0)
+            {
+                output = new Tensor(dims,float32);
+                output.version.Placement = placement;
+                BagDevice(output,plan,samples,grad,pass);
+                output = output.CastData(dtype);
+            }
+            else
+#endif
+            {
+                output = new Tensor(dims,dtype);
+                output.version.Placement = placement;
+                if (active) BagHost(output,plan,samples,grad,pass);
+                else if (pass==0 && plan.Winners is not null)
+                    for (int i=0; i<output.count; i++) plan.Winners.WriteInteger(i,-1);
+            }
+            if (pass!=0)
+            {
+                if (!GradMode.Enabled) return output;
+                return tracking || (samples is not null && samples.tracking)
+                    ? Track(output,Op.BagDerivative,this,samples) : Track(output,Op.BagDerivative,grad);
+            }
+            Tensor result = Track(output,Op.EmbeddingBag,this,samples);
+            if (result.history != null)
+            {
+                result.history.Bag = plan;
+                if (plan.Winners is not null) result.SaveAuxiliary(plan.Winners);
+                result.history.SavedTensors = plan.Offsets is null ? new Tensor[] {plan.Tokens} :
+                                                                  new Tensor[] {plan.Tokens,plan.Offsets};
+                result.history.SavedVersions = new long[result.history.SavedTensors.Length];
+                for (int i=0; i<result.history.SavedTensors.Length; i++)
+                {
+                    Tensor saved = result.history.SavedTensors[i];
+                    saved.SaveForBackward();
+                    result.history.SavedVersions[i] = saved.version.Value;
+                }
+            }
+            return result;
+        }
+
+        private void BagHost(Tensor output, BagPlan p, Tensor samples, Tensor grad, int pass)
+        {
+            Tensor ids = p.Tokens;
+            ids.EnsureHost(false);
+            if (p.Offsets is not null) p.Offsets.EnsureHost(false);
+            if (samples is not null) samples.EnsureHost(false);
+            if (grad is not null) grad.EnsureHost(false);
+            if (pass!=1) EnsureHost(false);
+            if (pass==1 && p.Winners is not null) p.Winners.EnsureHost(false);
+            int width = (int)size(1);
+            int rows = (int)size(0);
+            int[] tokens = new int[p.End];
+            int[] freq = pass==1 && p.Scale ? new int[rows] : null;
+            for (int i=0; i<p.End; i++)
+            {
+                tokens[i] = ids.CheckedIndex(i,rows,false);
+                if (freq!=null) freq[tokens[i]]++;
+            }
+            // Reduced formats accumulate repeated rows in a wider buffer.
+            double[] accumulated = pass==1 && ElementSize==2 ? new double[count] : null;
+            for (int bag=0; bag<p.Bags; bag++)
+            {
+                int start = p.Offsets is null ? bag*p.Fixed : (int)p.Offsets.ReadInteger(p.Offsets.Address(bag));
+                int stop = p.Offsets is null ? start+p.Fixed : bag+1==p.Bags ? p.End :
+                                          (int)p.Offsets.ReadInteger(p.Offsets.Address(bag+1));
+                int valid = stop-start;
+                if (p.Padding>=0)
+                    for (int t=start; t<stop; t++) if (tokens[t]==p.Padding) valid--;
+                if (valid==0)
+                {
+                    if (pass==0 && p.Winners is not null)
+                        for (int d=0; d<width; d++) p.Winners.WriteInteger(bag*width+d,-1);
+                    continue;
+                }
+                if (pass==2)
+                {
+                    for (int t=start; t<stop; t++)
+                    {
+                        int row = tokens[t];
+                        if (row==p.Padding) continue;
+                        double dot = 0;
+                        for (int d=0; d<width; d++)
+                            dot += ReadDouble(Address(row*width+d))*grad.ReadDouble(grad.Address(bag*width+d));
+                        output.WriteDouble(t,dot);
+                    }
+                    continue;
+                }
+                for (int d=0; d<width; d++)
+                {
+                    int dst = bag*width+d;
+                    double g = pass==0 ? 0.0 : grad.ReadDouble(grad.Address(dst));
+                    if (p.Mode==EmbeddingBagMode.Mean) g /= valid;
+                    if (p.Mode==EmbeddingBagMode.Max && pass==1)
+                    {
+                        int chosen = (int)p.Winners.ReadInteger(dst)*width+d;
+                        if (accumulated!=null) accumulated[chosen] += g;
+                        else output.WriteDouble(chosen,output.ReadDouble(chosen)+g);
+                        continue;
+                    }
+                    int winner = -1;
+                    double value = 0;
+                    for (int t=start; t<stop; t++)
+                    {
+                        int row = tokens[t];
+                        if (row==p.Padding) continue;
+                        int pos = row*width+d;
+                        if (p.Mode==EmbeddingBagMode.Max)
+                        {
+                            double candidate = ReadDouble(Address(pos));
+                            if (winner<0 || candidate>value) { value=candidate; winner=pos; }
+                            continue;
+                        }
+                        double multiplier = samples is null ? 1.0 : samples.ReadDouble(samples.Address(t));
+                        if (pass==0) value += ReadDouble(Address(pos))*multiplier;
+                        else
+                        {
+                            double add = g*multiplier;
+                            if (freq!=null) add /= freq[row];
+                            if (accumulated!=null) accumulated[pos] += add;
+                            else output.WriteDouble(pos,output.ReadDouble(pos)+add);
+                        }
+                    }
+                    if (pass==0) output.WriteDouble(dst,p.Mode==EmbeddingBagMode.Mean ? value/valid : value);
+                    if (pass==0 && winner>=0 && p.Winners is not null)
+                        p.Winners.WriteInteger(dst,winner/width);
+                }
+            }
+            if (accumulated!=null)
+                for (int i=0; i<count; i++) output.WriteDouble(i,accumulated[i]);
+        }
+    }
+}

@@ -39,6 +39,64 @@ try { nn.Embedding(3,2,sparse:true); } catch (NotSupportedException) { errors++;
 try { custom.forward(tensor(-1L)); } catch (ArgumentOutOfRangeException) { errors++; }
 try { custom.forward(tensor(1.0f)); } catch (ArgumentException) { errors++; }
 if (errors != 5) throw new Exception("Embedding validation");
+var table = tensor(new float[] { 1,4, 1,3, 6,2 },new long[]{3,2},device:target);
+var fixedIds = tensor(new int[] {0,1,2,2},new long[]{2,2},device:target);
+var winner = nn.EmbeddingBag_from_pretrained(table,freeze:false,mode:EmbeddingBagMode.Max);
+if (!object.ReferenceEquals(winner.weight,winner.get_parameter("weight"))) throw new Exception("Bag registration.");
+var top = winner.call(fixedIds);
+// Changing values after forward cannot change the first winning row.
+table.fill_(0);
+top.sum().backward();
+if (top[0,0].item()!=1 || top[1,0].item()!=6 ||
+    winner.weight.grad[0,0].item()!=1 || winner.weight.grad[1,0].item()!=0 ||
+    winner.weight.grad[2,0].item()!=1)
+    throw new Exception("Max winner or repeated ID.");
+var fresh = nn.EmbeddingBag(3,2,padding_index:2,dtype:float16,device:target);
+if (fresh.weight.dtype!=float16 || fresh.weight[2].sum().item()!=0) throw new Exception("Padding initialization.");
+var sourceBag = tensor(new float[] {3,4,5,6,7,8},new long[]{3,2},device:target);
+var packed = nn.EmbeddingBag_from_pretrained(sourceBag,mode:EmbeddingBagMode.Sum);
+var predicted = sourceBag.argmax(1).reshape(1,3);
+#if CSXX_GPU_HOST
+long beforeRead = scope.DownloadBytes;
+long beforeWrite = scope.UploadBytes;
+long beforeCalls = scope.Dispatches;
+#endif
+var predictedSum = packed.call(predicted);
+#if CSXX_GPU_HOST
+if (!predictedSum.is_device_resident || scope.DownloadBytes!=beforeRead || scope.UploadBytes!=beforeWrite ||
+    scope.Dispatches!=beforeCalls+1) throw new Exception("Expected one resident bag launch.");
+#endif
+if (predictedSum[0,0].item()!=15 || predictedSum[0,1].item()!=18 || packed.weight.requires_grad)
+    throw new Exception("Frozen/default padding.");
+var stops = tensor(new long[] {0,1,1,2},device:target);
+var flat = tensor(new long[] {2,1,0},device:target);
+var scale = ones(new long[] {3},device:target,requires_grad:true);
+var slicedBag = nn.EmbeddingBag_from_pretrained(sourceBag,mode:EmbeddingBagMode.Sum,include_last_offset:true);
+var clippedBag = slicedBag.call(flat,stops,scale);
+clippedBag.sum().backward();
+if (clippedBag.size(0)!=3 || clippedBag[1,1].item()!=0 || scale.grad[0].item()!=15 ||
+    scale.grad[1].item()!=11 || scale.grad[2].item()!=0)
+    throw new Exception("Bounded last offset or empty bag.");
+var renorm = nn.EmbeddingBag_from_pretrained(sourceBag,freeze:false,max_norm:0.5);
+var badTokens = tensor(new long[]{0,1,3});
+var invalidStops = tensor(new long[]{0,2,1});
+var integrity = sourceBag.square().sum().item();
+int bagErrors = 0;
+try { renorm.call(badTokens,stops); } catch (ArgumentOutOfRangeException) { bagErrors++; }
+try { renorm.call(flat,invalidStops); } catch (ArgumentException) { bagErrors++; }
+try { renorm.call(flat); } catch (ArgumentException) { bagErrors++; }
+try { renorm.call(fixedIds,stops); } catch (ArgumentException) { bagErrors++; }
+try { renorm.call(flat,stops,scale); } catch (ArgumentException) { bagErrors++; }
+try { nn.EmbeddingBag(3,2,padding_index:3); } catch (ArgumentOutOfRangeException) { bagErrors++; }
+try { nn.EmbeddingBag(3,2,sparse:true); } catch (NotSupportedException) { bagErrors++; }
+if (sourceBag.square().sum().item()!=integrity) throw new Exception("Bag validation must precede renorm.");
+var later = renorm.call(flat,stops);
+stops.fill_(0);
+try { later.sum().backward(); } catch (InvalidOperationException) { bagErrors++; }
+var sampled = packed.call(flat,stops,scale);
+sourceBag.fill_(3);
+try { sampled.sum().backward(); } catch (InvalidOperationException) { bagErrors++; }
+if (bagErrors!=9) throw new Exception("Bag validation and version checks.");
 using var guard = no_grad();
 var network = nn.Sequential(nn.Linear(3, 6, device:target,dtype:float16),
                             nn.LayerNorm(6, device:target,dtype:float16),

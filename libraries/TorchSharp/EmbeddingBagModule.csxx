@@ -1,0 +1,48 @@
+using System;
+using static TorchSharp.torch;
+
+namespace TorchSharp.Modules;
+
+public sealed class EmbeddingBag : torch.nn.Module<Tensor,Tensor,Tensor,Tensor>,
+                                   torch.nn.IModule<Tensor,Tensor,Tensor>, torch.nn.IModule<Tensor,Tensor>
+{
+    private Parameter table;
+    public Parameter weight
+    {
+        get => table;
+        set
+        {
+            if (value is null || value.dim()!=2 || !value.is_floating_point() || !value.is_leaf)
+                throw new ArgumentException("EmbeddingBag requires a floating leaf matrix.");
+            if (padding_index >= value.size(0)) throw new ArgumentOutOfRangeException("padding_index");
+            SetParameter("weight",value);
+            table = value;
+        }
+    }
+    public long num_embeddings => weight.size(0);
+    public long embedding_dim => weight.size(1);
+    public long padding_index { get; }
+    public double? max_norm { get; }
+    public double norm_type { get; }
+    public bool scale_grad_by_freq { get; }
+    public EmbeddingBagMode mode { get; }
+    public bool include_last_offset { get; }
+
+    internal EmbeddingBag(Parameter values, long padding, double? limit, double norm, bool scale,
+                          EmbeddingBagMode reduction, bool last) : base("EmbeddingBag")
+    {
+        padding_index = padding;
+        max_norm = limit;
+        norm_type = norm;
+        scale_grad_by_freq = scale;
+        mode = reduction;
+        include_last_offset = last;
+        weight = values;
+    }
+
+    public Tensor call(Tensor input) => call(input,null,null);
+    public Tensor call(Tensor input, Tensor offsets) => call(input,offsets,null);
+    public override Tensor forward(Tensor input, Tensor? offsets, Tensor? perSampleWeights)
+        => weight.BagLookup(input,offsets,perSampleWeights,padding_index,max_norm,norm_type,
+                            scale_grad_by_freq,mode,include_last_offset);
+}

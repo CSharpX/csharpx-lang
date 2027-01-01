@@ -4720,14 +4720,24 @@ fn aiv_ranking_handles_nonfinite_values_tail_runs_and_full_vocabulary() {
     for (start, _) in code.match_indices("__aicore__ inline ") {
         let tail = &code[start..];
         let first = tail.lines().next().unwrap();
-        let spatial = [" gpu_Resize", " gpu_Pool", " gpu_Fractional", " gpu_Grid"]
-            .iter()
-            .any(|prefix| first.contains(prefix));
+        let spatial = [
+            " gpu_Resize",
+            " gpu_Pool",
+            " gpu_Fractional",
+            " gpu_Grid",
+            " gpu_Bag",
+        ]
+        .iter()
+        .any(|prefix| first.contains(prefix));
         if spatial && !first.contains(" void ") {
             header.push_str(&tail[..tail.find("\n}\n").unwrap() + 3]);
         }
     }
     for name in [
+        "BagReduce",
+        "BagFrequency",
+        "BagScatter",
+        "BagSampleGrad",
         "GridBasis",
         "GridValues",
         "GridImageGradient",

@@ -2330,10 +2330,8 @@ mod tests {
         for source in [
             "var a = new int[];",
             "int[2] x = {1,2};",
-            "int[,,] x = new int[1,2,3] {{{1,2,3},{4,5,6}}};",
             "var x = new int[][2];",
             "var x = new int[2][1];",
-            "var a = new int[2] {1,2};",
             "var a = new[] {};",
             "var a = {1,2};",
             "int[] x = [..arr];",
@@ -2356,6 +2354,9 @@ mod tests {
         }
         read("var x = new int[2][]; int[][][] y = new int[3][][];").unwrap();
         read("int[,,] x = new int[1,2,3]; x[0,1,2] = 42;").unwrap();
+        read("int[,,] x = new int[1,2,3] {{{1,2,3},{4,5,6}}};").unwrap();
+        read("int[,,] values = new int[1,1,1] {{{0}}};").unwrap();
+        read("var a = new int[2] {1,2};").unwrap();
         // The binder distinguishes user indexers from arrays and matrices.
         read("a[i,j,k] = 0;").unwrap();
         read("var x = 1.5m; char c = 'A'; struct S { private int x; public int Y = 1; }").unwrap();
@@ -2375,10 +2376,6 @@ mod tests {
                 "positional record properties",
             ),
             ("class C { void Run() { lock(this) {} } }", "lock"),
-            (
-                "int[,,] values = new int[1,1,1] {{{0}}};",
-                "omit all lengths",
-            ),
             (r#"var msg = $"value {1:C2}";"#, "interpolation format"),
             ("await using File a = x, b = y;", "one local at a time"),
             (

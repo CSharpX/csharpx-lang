@@ -3801,6 +3801,15 @@ Console.WriteLine(errors);
     );
     fs::write(
         root.join("Program.csxx"),
+        include_str!("gpu/TorchIeee.csxx"),
+    )
+    .unwrap();
+    assert_eq!(
+        success(gpu("run", root, &backend).arg("--release")),
+        "Torch IEEE words passed\n"
+    );
+    fs::write(
+        root.join("Program.csxx"),
         include_str!("gpu/TorchMasks.csxx"),
     )
     .unwrap();

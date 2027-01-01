@@ -1,0 +1,178 @@
+using System;
+using CSharpX;
+
+namespace TorchSharp;
+
+public static partial class torch
+{
+    public static Tensor copysign(Tensor input, Tensor other) => input.copysign(other);
+    public static Tensor copysign_(Tensor input, Tensor other) => input.copysign_(other);
+    public static Tensor nextafter(Tensor input, Tensor other) => input.nextafter(other);
+    public static Tensor nextafter_(Tensor input, Tensor other) => input.nextafter_(other);
+    public static Tensor fmax(Tensor input, Tensor other) => input.fmax(other);
+    public static Tensor fmin(Tensor input, Tensor other) => input.fmin(other);
+    public static Tensor heaviside(Tensor input, Tensor values) => input.heaviside(values);
+    public static Tensor heaviside_(Tensor input, Tensor values) => input.heaviside_(values);
+    public static Tensor nan_to_num(Tensor input, double nan = 0d, double? posinf = null, double? neginf = null)
+        => input.nan_to_num(nan,posinf,neginf);
+    public static Tensor nan_to_num_(Tensor input, double nan = 0d, double? posinf = null, double? neginf = null)
+        => input.nan_to_num_(nan,posinf,neginf);
+
+    public partial class Tensor
+    {
+        private enum WordOp { CopySign, Next, Max, Min, Step, Replace }
+
+        public Tensor copysign(Tensor other) => IeeePair(other,WordOp.CopySign);
+        public Tensor copysign_(Tensor other) => UpdateIeee(other,WordOp.CopySign);
+        public Tensor nextafter(Tensor other) => IeeePair(other,WordOp.Next);
+        public Tensor nextafter_(Tensor other) => UpdateIeee(other,WordOp.Next);
+        public Tensor fmax(Tensor other) => IeeePair(other,WordOp.Max);
+        public Tensor fmin(Tensor other) => IeeePair(other,WordOp.Min);
+        public Tensor heaviside(Tensor other) => IeeePair(other,WordOp.Step);
+        public Tensor heaviside_(Tensor other) => UpdateIeee(other,WordOp.Step);
+
+        public Tensor nan_to_num(double nan = 0d, double? posinf = null, double? neginf = null)
+        {
+            if (is_integral()) return clone();
+            if (is_complex())
+            {
+                if (tracking && GradMode.Enabled)
+                    throw new InvalidOperationException("nan_to_num on complex tensors has no automatic derivative.");
+                return torch.complex(real.nan_to_num(nan,posinf,neginf),imag.nan_to_num(nan,posinf,neginf));
+            }
+            int format=WordFormat(dtype);
+            double bound=format==3 ? double.MaxValue : (format==2 ? (double)float.MaxValue :
+                (format==1 ? 3.3895313892515355e38 : 65504.0));
+            Tensor result=IeeeMap(this,dtype,WordOp.Replace,EncodeWord(nan,format),
+                EncodeWord(posinf ?? bound,format),EncodeWord(neginf ?? -bound,format));
+            return Track(result,Op.NanToNum,this);
+        }
+
+        public Tensor nan_to_num_(double nan = 0d, double? posinf = null, double? neginf = null)
+        {
+            ValidateWrite();
+            if (tracking && GradMode.Enabled)
+            {
+                Tensor prior=SnapshotUpdate(out UpdatedView view);
+                return FinishUpdate(prior,prior.nan_to_num(nan,posinf,neginf),view);
+            }
+            return copy_(nan_to_num(nan,posinf,neginf));
+        }
+
+        private Tensor UpdateIeee(Tensor other, WordOp op)
+        {
+            ScalarType type=torch.result_type(this,other);
+            if (op==WordOp.CopySign && torch.is_integral(type)) type=float32;
+            Tensor prior=StartUpdate(other,type,out UpdatedView view);
+            Tensor result=prior.IeeePair(UpdateOperand(prior,other),op);
+            return FinishUpdate(prior,result,view);
+        }
+
+        private Tensor IeeePair(Tensor other, WordOp op)
+        {
+            ScalarType type=torch.result_type(this,other);
+            if (is_complex() || other.is_complex()) throw new ArgumentException("Expected real tensors.");
+            if (op==WordOp.Step && dtype!=other.dtype) throw new ArgumentException("heaviside requires matching dtypes.");
+            if (torch.is_integral(type))
+            {
+                if (op==WordOp.CopySign) return to_type(float32).copysign(other.to_type(float32));
+                if (op==WordOp.Max || op==WordOp.Min) return PairwiseExtreme(other,op==WordOp.Max);
+                if (op==WordOp.Step) return other.where(eq(0L),gt(0L).to_type(type));
+                throw new ArgumentException("nextafter requires a floating result.");
+            }
+            Tensor result=IeeeMap(other,type,op,0UL,0UL,0UL);
+            Op operation=op==WordOp.CopySign ? Op.CopySign : op==WordOp.Next ? Op.NextAfter :
+                op==WordOp.Max ? Op.Maximum : op==WordOp.Min ? Op.Minimum : Op.Heaviside;
+            return Track(result,operation,this,other);
+        }
+
+        private static int WordFormat(ScalarType type)
+        {
+            if (type==float16) return 0;
+            if (type==torch.bfloat16) return 1;
+            if (type==float32) return 2;
+            if (type==float64) return 3;
+            throw new ArgumentException("Expected floating storage.");
+        }
+
+        private static ulong EncodeWord(double value, int format)
+        {
+            if (format==3) return BitConverter.DoubleToUInt64Bits(value);
+            if (format==2) return BitConverter.SingleToUInt32Bits((float)value);
+            if (format==1) return BitConverter.BFloat16ToUInt16Bits((BFloat16)(float)value);
+            return BitConverter.HalfToUInt16Bits((Half)(float)value);
+        }
+
+        private ulong FloatingWord(int index, int format)
+        {
+            if (negativeView || PairArray) return EncodeWord(ReadDouble(index),format);
+            if (format==3) return BitConverter.DoubleToUInt64Bits(version.Doubles[index]);
+            if (format==2) return BitConverter.SingleToUInt32Bits(version.Full[index]);
+            if (format==1) return BitConverter.BFloat16ToUInt16Bits(version.BFloatValues[index]);
+            return BitConverter.HalfToUInt16Bits(version.Halves[index]);
+        }
+
+        // The output is always a new dense allocation.
+        private void SetFloatingWord(int index, int format, ulong word)
+        {
+            if (format==3) version.Doubles[index]=BitConverter.UInt64BitsToDouble(word);
+            else if (format==2) version.Full[index]=BitConverter.UInt32BitsToSingle((uint)word);
+            else if (format==1) version.BFloatValues[index]=BitConverter.UInt16BitsToBFloat16((ushort)word);
+            else version.Halves[index]=BitConverter.UInt16BitsToHalf((ushort)word);
+        }
+
+        private Tensor IeeeMap(Tensor other, ScalarType type, WordOp op, ulong nan, ulong positive, ulong negative)
+        {
+            int placement=ResolvePlacement(this,other);
+            long[] shape=Broadcast(dimensions,other.dimensions);
+            Tensor result=new Tensor(shape,type);
+            result.version.Placement=placement;
+            if (result.count==0) return result;
+            int format=WordFormat(type);
+#if CSXX_GPU_HOST
+            if (placement>=0)
+            {
+                result.DeviceIeee(this,other,(int)op,format,nan,positive,negative);
+                return result;
+            }
+#endif
+            Tensor a=CastData(type).Expanded(shape);
+            Tensor b=object.ReferenceEquals(this,other) ? a : other.CastData(type).Expanded(shape);
+            a.EnsureHost(false);
+            b.EnsureHost(false);
+            for (int i=0;i<result.count;i++)
+            {
+                ulong x=a.FloatingWord(a.Address(i),format);
+                ulong y=b.FloatingWord(b.Address(i),format);
+                result.SetFloatingWord(i,format,IeeeFunctions.IeeeWord(x,y,(int)op,format,nan,positive,negative));
+            }
+            return result;
+        }
+
+#if CSXX_GPU_HOST
+        private void DeviceIeee(Tensor left, Tensor right, int op, int format, ulong nan, ulong positive, ulong negative)
+        {
+            bool own=!DisposeScope.Active;
+            DisposeScope scope=own ? torch.NewDisposeScope() : null;
+            try
+            {
+                Tensor a=left.MapOperandView(dtype,dimensions,count);
+                Tensor b=object.ReferenceEquals(left,right) ? a : right.MapOperandView(dtype,dimensions,count);
+                nint x=DisposeScope.Input(a,0);
+                nint y=object.ReferenceEquals(a,b) ? x : DisposeScope.Input(b,1);
+                nint dst=DisposeScope.Output((ulong)nbytes,out long owner);
+                int blocks=1+(count-1)/256;
+                nint stream=DisposeScope.BeginDispatch();
+                int rc;
+                if (format==3) rc=Kernels.IeeeMap64(blocks,256,x,y,dst,a.count,b.count,count,op,format,nan,positive,negative,stream);
+                else if (format==2) rc=Kernels.IeeeMap32(blocks,256,x,y,dst,a.count,b.count,count,op,format,nan,positive,negative,stream);
+                else rc=Kernels.IeeeMap16(blocks,256,x,y,dst,a.count,b.count,count,op,format,nan,positive,negative,stream);
+                Cuda.Check(rc);
+                AttachDevice(dst,owner);
+                if (own) EnsureHost(true);
+            }
+            finally { if (own) scope.Dispose(); }
+        }
+#endif
+    }
+}

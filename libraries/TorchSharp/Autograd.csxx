@@ -411,6 +411,16 @@ public static partial class torch
             if (op == Op.Median || op == Op.Max || op == Op.Min || op == Op.AMax || op == Op.AMin ||
                 op == Op.MaxDim || op == Op.MinDim)
                 return ExtremeGradient(node, g, x, z);
+            if (op == Op.NanToNum) return g.mul(x.isfinite().to_type(g.dtype));
+            if (op == Op.Heaviside) throw new InvalidOperationException("heaviside does not implement a derivative.");
+            if (op == Op.NextAfter || op == Op.CopySign)
+            {
+                if (right) return torch.zeros_like(y);
+                if (op == Op.NextAfter) return SumTo(g.masked_fill(x.eq(y),0L),x);
+                Tensor active=x.ne(0L);
+                Tensor ratio=z.div(x.where(active,1L)).where(active,0L);
+                return SumTo(g.mul(ratio),x);
+            }
             if (op == Op.Maximum || op == Op.Minimum)
             {
                 Tensor a = right ? y : x;

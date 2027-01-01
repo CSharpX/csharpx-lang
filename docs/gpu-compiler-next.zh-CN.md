@@ -3509,3 +3509,9 @@ int sum = __reduce_add_sync(mask, value);
 - [共享实现](../libraries/TorchSharp/Kernels.Bits.Shared.csxx) 按块声明两个只读区和一个不重叠写区。行或标量广播只读取实际长度。负移位和越宽移位须在生成 LLVM 移位之前分支，左移使用无符号数，右移按源值符号扩展。不能改用 C# 默认的移位计数掩码。
 - `gcd` 和 `lcm` 通过无符号绝对值避免对 Int64 最小值直接取负。小整数的绝对值在输入宽度内截断，Int8、Int16 最小值可能留负号。用余数来源追踪最终符号，`gcd(-128,127)` 对 Int8 返回 -1。`lcm` 先除后乘，32、64 位在截断后取绝对值。编译器应保持无符号除法、余数和环绕乘法，不能添加 `nsw` 或 `nuw`。
 - [回归用例](../tests/gpu/TorchIntegerBits.csxx) 检查设备驻留、同一张量读写、共享存储的两列、部分重叠拒绝、空广播与越宽移位。`integer_bits` 在原生和 CPU 模拟设备上各对照 PyTorch 134 个张量、3,458 个值，逐整数完全相同。
+
+## P0.131　按存储位处理 IEEE 边界
+
+- [三种字宽的设备入口](../libraries/TorchSharp/Kernels.Ieee.Shared.csxx) 直接处理 16、32、64 位数据。FP16 和 BF16 用不同的指数及尾数掩码。复制符号、相邻浮点数、忽略单侧 NaN 的极值、阶跃和无穷替换均无需设备浮点运算。双精度路径也保持驻留，避免硬件对次正规数的冲零。
+- [接口与原地更新](../libraries/TorchSharp/Ieee.csxx) 支持 `nan_to_num` 默认有限边界、显式正负无穷替换值和两个复数分量。`nextafter` 的起点导数在相等时为零，其余位置为一。`copysign` 的梯度在零点归零。PyTorch 2.14 的 `fmin/fmax` 对有限相等处平分梯度，在 NaN 处两边都得上游梯度。`heaviside` 在请求反向时抛错。
+- [专项用例](../tests/gpu/TorchIeee.csxx) 通过独立的十六进制字面值核对双精度相邻值、负零、原地更新和异常。`tools/verify_torchsharp.py --group ieee_words` 在原生及 CPU 模拟设备上各检查 113 个张量的 4,431 个数值和位模式，差值为零。NaN 只比较类别。SM80 静态验证 442 个 PTX 入口。数据驻留和编译结果不能证明设备端实际带宽。

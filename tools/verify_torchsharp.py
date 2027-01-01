@@ -96,6 +96,25 @@ class Suite:
         for i, value in enumerate(expected.detach().flatten().tolist()):
             self.expected.append((name, i, value))
 
+    def check_words(self, name, expression, expected):
+        """Compare every bit of real output, including subnormals and the sign of zero."""
+        self.check(name,expression,expected)
+        var = "actual"+str(len(self.names))
+        read, convert = {
+            torch.float64: ("Double", "DoubleToInt64Bits("),
+            torch.float32: ("Single", "SingleToInt32Bits("),
+            torch.float16: ("Float16", "HalfToUInt16Bits((Half)"),
+            torch.bfloat16: ("BFloat16", "BFloat16ToUInt16Bits((CSharpX.BFloat16)"),
+        }[expected.dtype]
+        kind = {8:torch.int64,4:torch.int32,2:torch.uint16}[expected.element_size()]
+        # NaN payload propagation depends on the input literal. The ordinary
+        # check above verifies its classification. Check exact words elsewhere.
+        skip = expected.isnan().flatten().tolist()
+        words = expected.detach().contiguous().view(kind).flatten().tolist()
+        self.line(f"for (int k=0; k<{len(words)}; k++) {{ var lane={var}.ReadCpu{read}(k); "
+                  f"if (!double.IsNaN(lane)) Console.WriteLine(BitConverter.{convert}lane)); }}")
+        self.expected.extend((name+"Bits",i,w) for i,w in enumerate(words) if not skip[i])
+
     def run(self, compiler, backend):
         with tempfile.TemporaryDirectory(prefix="csxx-torch-") as tmp:
             root = Path(tmp)
@@ -5298,6 +5317,42 @@ def integer_bits(s):
         s.check("bitsNarrow"+name,f"{name}(bitsSmall,bitsZero)",getattr(torch,name)(a,b))
 
 
+def ieee_words(s):
+    pairs=("copysign","nextafter","fmin","fmax","heaviside")
+    for i,d in enumerate((torch.float16,torch.bfloat16,torch.float32,torch.float64)):
+        z=f"ieee{i}"
+        tiny=torch.finfo(d).tiny
+        limit=torch.finfo(d).max
+        step=tiny*torch.finfo(d).eps
+        x=s.tensor(z+"X",[-math.inf,-limit,-1.,-tiny,-step,-0.,0.,step,tiny,1.,limit,math.inf,math.nan],True,d)
+        y=s.tensor(z+"Y",[[-math.inf],[-1.],[-0.],[0.],[1.],[math.inf],[math.nan]],True,d)
+        for name in pairs:
+            op=getattr(torch,name)
+            s.check_words(z+name,f"{name}({z}X,{z}Y)",op(x,y))
+        s.check_words(z+"Clean",f"nan_to_num({z}X)",torch.nan_to_num(x))
+        s.check_words(z+"Custom",f"{z}X.detach().clone().nan_to_num_(nan:-2.0,posinf:-0.0,neginf:7.0)",
+                      torch.nan_to_num(x,nan=-2.,posinf=-0.,neginf=7.))
+        a=s.tensor(z+"A",[[2.,2.,-3.,-0.],[3.,-1.,0.,1.]],True,d)
+        b=s.tensor(z+"B",[2.,0.,-3.,-0.],True,d)
+        for name in pairs[:-1]:
+            f=getattr(torch,name)
+            compare_vjp(s,z+name+"V",f"{z}A.{name}({z}B)",f(a,b),{z+"A":a,z+"B":b})
+        compare_vjp(s,z+"V",f"{z}X.nan_to_num()",torch.nan_to_num(x),{z+"X":x})
+        for name in ("copysign","nextafter","heaviside"):
+            s.check_words(z+name+"In",f"{name}_({z}A.detach().clone(),{z}B.detach())",getattr(torch,name)(a,b))
+    for i,d in enumerate((torch.bool,torch.int8,torch.int64)):
+        z=f"iword{i}"
+        a=s.tensor(z+"A",[0,1,-1,3,0],False,d)
+        b=s.tensor(z+"B",[2,0,9,-4,0],False,d)
+        for name in ("copysign","heaviside","fmax","fmin"):
+            s.check(z+name,f"{name}({z}A,{z}B)",getattr(torch,name)(a,b))
+        s.check(z+"Copy",f"{z}A.nan_to_num()",torch.nan_to_num(a))
+    for i,d in enumerate((torch.complex64,torch.complex128)):
+        z=f"ieeeC{i}"
+        a=s.tensor(z,[complex(math.nan,3),complex(math.inf,-math.inf),complex(-2,math.nan)],False,d)
+        s.check(z+"R",f"{z}.nan_to_num(nan:-3.0,posinf:9.0)",torch.nan_to_num(a,nan=-3.,posinf=9.))
+
+
 GROUPS = (
     matmul,
     calculus,
@@ -5440,6 +5495,7 @@ GROUPS = (
     incomplete_gamma,
     bessel_functions,
     integer_bits,
+    ieee_words,
 )
 
 

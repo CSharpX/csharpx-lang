@@ -445,7 +445,12 @@ detaching it first.
   in five integer storage types. Shift counts outside the result width
   produce zero for left shifts or the sign extension for right shifts.
   Mixed-type conversions and some strided inputs can stage through the host.
-  Special-value classification runs on the host.
+  [IEEE pointwise operations](../libraries/TorchSharp/Ieee.csxx) implement
+  `copysign`, `nextafter`, `fmax`, `fmin`, `heaviside` and `nan_to_num`.
+  The [word kernels](../libraries/TorchSharp/Kernels.Ieee.Shared.csxx)
+  preserve signed zero and step through subnormal values in the storage
+  format. Float64 bit operations run directly on the device. Complex
+  replacements process both components and reject complex gradients.
 - [Triangular solves](../libraries/TorchSharp/TriangularSolve.csxx) accept
   left or right systems, broadcast batch dimensions and implicit unit
   diagonals. A matching `@out` may be a strided view. [Cholesky](../libraries/TorchSharp/Cholesky.csxx)

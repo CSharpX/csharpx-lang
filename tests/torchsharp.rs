@@ -1317,3 +1317,11 @@ fn integer_bits_gcd_lcm_retain_width_and_guard_overlapping_views() {
         "Torch integer bits passed\n"
     );
 }
+
+#[test]
+fn ieee_neighbors_nan_replacements_and_signed_zeros() {
+    assert_eq!(
+        run(include_str!("gpu/TorchIeee.csxx"), true),
+        "Torch IEEE words passed\n"
+    );
+}

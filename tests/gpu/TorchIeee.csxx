@@ -1,0 +1,61 @@
+using System;
+using TorchSharp;
+using static TorchSharp.torch;
+
+var d=CPU;
+#if CSXX_GPU_HOST
+d=CUDA;
+#endif
+using var scope=NewDisposeScope();
+var x=tensor(new double[]{-0.0,0.0,1.0,-1.0,double.PositiveInfinity,double.NaN},device:d);
+var y=tensor(new double[]{0.0,-1.0,2.0,1.0,double.NegativeInfinity,7.0},device:d);
+var steps=nextafter(x,y);
+var signed=x.copysign(y);
+var hi=fmax(x,y);
+var lo=x.fmin(y);
+var clean=nan_to_num(x,nan:-3.0);
+var edge=x.heaviside(y);
+#if CSXX_GPU_HOST
+if (!steps.is_device_resident || !signed.is_device_resident || !hi.is_device_resident || !lo.is_device_resident ||
+    !clean.is_device_resident || !edge.is_device_resident || scope.Downloads!=0)
+    throw new Exception("IEEE words staged through host");
+#endif
+if (BitConverter.DoubleToUInt64Bits(steps.ReadCpuDouble(0))!=0UL ||
+    BitConverter.DoubleToUInt64Bits(steps.ReadCpuDouble(1))!=0x8000000000000001UL ||
+    BitConverter.DoubleToUInt64Bits(steps.ReadCpuDouble(2))!=0x3ff0000000000001UL ||
+    BitConverter.DoubleToUInt64Bits(steps.ReadCpuDouble(3))!=0xbfefffffffffffffUL ||
+    steps.ReadCpuDouble(4)!=double.MaxValue || !double.IsNaN(steps.ReadCpuDouble(5)))
+    throw new Exception("Binary64 neighbors");
+if (BitConverter.DoubleToInt64Bits(signed.ReadCpuDouble(1))!=long.MinValue ||
+    BitConverter.DoubleToInt64Bits(hi.ReadCpuDouble(0))!=0L ||
+    BitConverter.DoubleToInt64Bits(lo.ReadCpuDouble(0))!=long.MinValue ||
+    hi.ReadCpuDouble(5)!=7.0 || lo.ReadCpuDouble(5)!=7.0 ||
+    clean.ReadCpuDouble(4)!=double.MaxValue || clean.ReadCpuDouble(5)!=-3.0 ||
+    edge.ReadCpuDouble(5)!=0.0 || edge.ReadCpuDouble(2)!=1.0)
+    throw new Exception("IEEE signs and special values");
+var slab=zeros(new long[]{6,2},dtype:float64,device:d);
+var column=slab.select(1,0).copy_(x);
+if (!object.ReferenceEquals(column.nan_to_num_(posinf:17),column) ||
+    slab.ReadCpuDouble(8)!=17.0 || slab.ReadCpuDouble(9)!=0.0)
+    throw new Exception("Strided replacement");
+var a=tensor(new float[]{-1,0,2},device:d,requires_grad:true);
+var b=tensor(new float[]{1},device:d,requires_grad:true);
+var aa=a*2;
+if (!object.ReferenceEquals(copysign_(aa,b),aa)) throw new Exception("copysign identity");
+aa.sum().backward();
+if (a.grad.ReadCpuSingle(0)!=-2 || a.grad.ReadCpuSingle(1)!=0 ||
+    a.grad.ReadCpuSingle(2)!=2 || b.grad.ReadCpuSingle(0)!=0)
+    throw new Exception("CopySign in-place gradient");
+var next=a*2;
+next.nextafter_(a.detach().clone());
+var g=autograd.grad(new Tensor[]{next.sum()},new Tensor[]{a})[0];
+if (g.ReadCpuSingle(0)!=2 || g.ReadCpuSingle(1)!=0 || g.ReadCpuSingle(2)!=2)
+    throw new Exception("NextAfter gradient");
+int errors=0;
+try { a.heaviside(b).sum().backward(); } catch (InvalidOperationException) { errors++; }
+try { a.heaviside(y); } catch (ArgumentException) { errors++; }
+try { torch.nextafter(tensor(1),tensor(0)); } catch (ArgumentException) { errors++; }
+try { tensor(1L).copysign_(tensor(2L)); } catch (ArgumentException) { errors++; }
+try { a.nan_to_num_(); } catch (InvalidOperationException) { errors++; }
+if (errors!=5) throw new Exception("Expected dtype or autograd diagnostics");
+Console.WriteLine("Torch IEEE words passed");

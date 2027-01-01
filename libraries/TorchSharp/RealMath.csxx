@@ -7,7 +7,7 @@ public static partial class torch
     internal static bool RealUnary(Op op) => op >= Op.Asin && op <= Op.Sign;
 
     internal static bool SavesRealResult(Op op)
-        => op == Op.Tan || op == Op.Rsqrt || op == Op.Reciprocal || op == Op.Exp2;
+        => op == Op.CopySign || op == Op.Tan || op == Op.Rsqrt || op == Op.Reciprocal || op == Op.Exp2;
 
     private const double ToDegrees = 57.2957795130823208768;
     private const double ToRadians = 0.01745329251994329577;

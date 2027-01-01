@@ -187,6 +187,8 @@ static unsafe class Kernels {
         int vOffset, int vBatch, int vHead, int vRow, int vCapacity);
     [DllImport("__Internal", EntryPoint = "gpu_syncthreads")]
     static extern void __syncthreads();
+    [DllImport("__Internal", EntryPoint = "gpu_grid_exclusive")]
+    static extern void GridExclusive();
     [DllImport("__Internal", EntryPoint = "gpu_graph_set_conditional")]
     static extern void cudaGraphSetConditional(ulong handle, uint value);
     [DllImport("__Internal", EntryPoint = "gpu_threadfence")]
@@ -399,6 +401,8 @@ pub(super) struct Sync {
     pub block: bool,
     pub vote: bool,
     pub warp: bool,
+    pub atomic: bool,
+    pub exclusive: bool,
     pub aiv_scalar: bool,
     pub aiv_math: bool,
     pub aiv_advanced: u8,
@@ -416,6 +420,10 @@ struct CallSummary {
 // intervening calls. Counting edges also detects cycles without recursive DFS.
 fn check_calls(program: &mut hir::Program, entries: &HashSet<String>) -> Result<CallSummary> {
     let count = program.functions.len();
+    let exclusive = program
+        .functions
+        .iter()
+        .position(|f| f.external.as_deref() == Some("gpu_grid_exclusive"));
     let mut callers = vec![vec![]; count];
     let mut pending = vec![0usize; count];
     let mut sync = vec![Sync::default(); count];
@@ -431,6 +439,30 @@ fn check_calls(program: &mut hir::Program, entries: &HashSet<String>) -> Result<
             kernels.insert(id);
         }
         let symbol = function.external.as_deref().unwrap_or_default();
+        sync[id].atomic = symbol.starts_with("gpu_atomic_");
+        // The assertion is a property of an entire launch. Never inherit
+        // it from a helper or accept a conditional declaration.
+        if kernels.contains(&id)
+            && let Some(marker) = exclusive
+        {
+            let mut body = &mut function.body;
+            while let hir::Stmt::Located(_, inner) = body {
+                body = inner;
+            }
+            if let hir::Stmt::Block(items) = body
+                && let Some(mut first) = items.first()
+            {
+                while let hir::Stmt::Located(_, inner) = first {
+                    first = inner;
+                }
+                if let hir::Stmt::Expr(e) = first
+                    && matches!(e.kind, hir::ExprKind::Call(callee, _) if callee == marker)
+                {
+                    sync[id].exclusive = true;
+                    items.remove(0);
+                }
+            }
+        }
         sync[id].vote = symbol.starts_with("gpu_syncthreads_");
         sync[id].block = sync[id].vote || symbol == "gpu_syncthreads";
         sync[id].warp = symbol.starts_with("gpu_warp_");
@@ -463,6 +495,12 @@ fn check_calls(program: &mut hir::Program, entries: &HashSet<String>) -> Result<
             bail!("{loc}: '{name}' cannot call a public kernel from device code");
         }
     }
+    if let Some(id) = exclusive {
+        ensure!(
+            callers[id].is_empty(),
+            "put GridExclusive() once at the start of a public kernel"
+        );
+    }
     while let Some(id) = ready.pop() {
         if program.functions[id].external.is_none() {
             order.push(id);
@@ -471,6 +509,7 @@ fn check_calls(program: &mut hir::Program, entries: &HashSet<String>) -> Result<
             sync[caller].block |= sync[id].block;
             sync[caller].vote |= sync[id].vote;
             sync[caller].warp |= sync[id].warp;
+            sync[caller].atomic |= sync[id].atomic;
             sync[caller].aiv_scalar |= sync[id].aiv_scalar;
             sync[caller].aiv_math |= sync[id].aiv_math;
             sync[caller].aiv_advanced |= sync[id].aiv_advanced;

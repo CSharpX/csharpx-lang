@@ -2662,3 +2662,30 @@ FP16、BF16、FP64 及反向。CPU 设备后端的提交次数不能换算为实
 还逐位比较 20 万组 FP32 位型的两种余数。NaN 验证类别，其余包括零符号都比较位型。
 下一步可对除数为正常二的幂做强度削减。需在 IR 已证明有限、指数范围和两种舍入
 规则后再替换，保留这个模型做差分测试。
+
+## P0.52 单个 AIV 上的原子读改写必须有明确的并发边界
+
+[GpuGridAtomics](../examples/GpuGridAtomics/Kernels.csxx) 用同一套 CSharpX 源码在
+NVIDIA、Ascend SIMT、A2/A3 和 CPU 上分配 4099 个票号。`GridExclusive();`
+只能放在公开入口的第一句。调用者承诺直到本次启动完成，其他网格、设备和主机线程
+都不会访问这些原子目标。这个条件适合每次启动独立分配的梯度缓冲区。共享计数器、
+跨流归约或主机轮询不能标记。仅有单个 AIV 不足以推断其他流没有并发访问。
+
+1. `src/gpu/check.rs::check_calls` 在 HIR 内按绑定后的符号查声明。摘除入口的第一条
+   marker，拒绝重复、条件分支或私有 helper 中残留的 marker。沿调用图向上传播
+   `atomic`，`exclusive` 只属于直接声明它的入口。`src/gpu/effects.rs` 保留读写和原子
+   参数集合，另外记录 `grid_exclusive`。同一个 helper 被多个入口调用时逐入口检查。
+2. `src/gpu/emit.rs::device` 在 A2/A3 生成前确认原子入口有独占声明，且不会走
+   `BlockRead/BlockWrite` 分区或 tile 并发。其他目标继续发射原生原子指令。
+   `src/gpu/emit/body.rs` 沿用有副作用的求值顺序，保留 `atomicAdd(p+i++,v)`
+   只求值一次。不能用 `p += v` 替换返回旧值的表达式。
+3. [aiv_atomic.hpp](../runtime/gpu/aiv_atomic.hpp) 用指针模板保留 GM 地址空间及
+   volatile，读取旧值、执行条件写、返回旧值。有符号加减先转无符号再回转。
+   CAS 失败不写。inc 达上限回零，dec 从 0 或超限回到上限。
+4. `cargo test --test gpu -- aiv_exclusive_grid` 检查双入口边界、缺失或错放的声明，
+   用 Clang 在 address_space(1) 内运行两份 AIV 产物，测试独立线程票号、22 种签名的
+   返回值和尾部哨兵。`tools/verify_gpu_ptx.py` 要求 CAS 和 FP32 add 原子指令。
+   不要求各机器返回同一线程次序。硬件测试仍需使用独立分配和显式流依赖。
+5. 进一步优化时先限定纯 `atomicAdd` 且旧值不可见的循环。仅在可证明每个 AIV
+   写入不重叠的 GM 区域时分区，或为每核保留独立部分和再发第二个归约 kernel。
+   旧值被使用、CAS 控制后续分支、可能有数组别名、调用者要求确定性时保留原路径。

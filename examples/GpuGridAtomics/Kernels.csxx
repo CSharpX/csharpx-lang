@@ -1,0 +1,39 @@
+static unsafe class Kernels
+{
+    private static uint Ticket(uint* next) => atomicAdd(next,1u);
+
+    // No other launch or host thread touches these allocations until
+    // completion. Different lanes within this launch still collide.
+    public static void Run(uint* u, int* s, float* f, int n)
+    {
+        GridExclusive();
+        int lane = blockIdx.x*blockDim.x + threadIdx.x;
+        if (lane >= n) return;
+        u[13+lane] = Ticket(u+12);
+        atomicAdd(f+3,0.25f);
+        if (lane != 0) return;
+        u[1] = atomicAdd(u,4u);
+        u[2] = atomicInc(u,4u);
+        u[3] = atomicDec(u,7u);
+        u[4] = atomicCAS(u,7u,13u);
+        u[5] = atomicMin(u,9u);
+        u[6] = atomicMax(u,11u);
+        u[7] = atomicSub(u,4u);
+        u[8] = atomicAnd(u,6u);
+        u[9] = atomicOr(u,8u);
+        u[10] = atomicXor(u,9u);
+        u[11] = atomicExch(u,5u);
+        s[1] = atomicExch(s,2147483647);
+        s[2] = atomicAdd(s,1);
+        s[3] = atomicSub(s,1);
+        s[4] = atomicMin(s,-5);
+        s[5] = atomicMax(s,3);
+        s[6] = atomicCAS(s,2,100);
+        s[7] = atomicCAS(s,3,15);
+        s[8] = atomicAnd(s,6);
+        s[9] = atomicOr(s,8);
+        s[10] = atomicXor(s,9);
+        f[1] = atomicExch(f,4.0f);
+        f[2] = atomicAdd(f,0.5f);
+    }
+}

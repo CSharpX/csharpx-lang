@@ -330,6 +330,83 @@ fn invalid_kernels_fail_before_emission() {
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
+fn aiv_exclusive_grid_checks_entry_ownership_and_atomic_old_values() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    for file in ["Kernels.csxx", "Program.csxx"] {
+        fs::copy(
+            Path::new("examples/GpuGridAtomics").join(file),
+            root.join(file),
+        )
+        .unwrap();
+    }
+    for backend in ["nvidia", "ascend", "ascend-a2", "ascend-a3"] {
+        let code = success(&mut gpu("emit", root, backend));
+        if backend == "nvidia" || backend == "ascend" {
+            assert!(code.contains(if backend == "nvidia" {
+                "atomicAdd("
+            } else {
+                "asc_atomic_add("
+            }));
+            assert!(!code.contains("csxx_grid_add_float"));
+            continue;
+        }
+        assert!(code.contains("csxx_grid_add_float(") && !code.contains("partitioned_Run"));
+        let start = code.find("struct GpuDim").unwrap();
+        let end = code.find("extern \"C\" int gpu_launch_Run").unwrap();
+        fs::write(root.join("aiv_body.hpp"), &code[start..end]).unwrap();
+        let model = root.join("model");
+        let clang = std::env::var_os("CSXX_CLANG").unwrap_or_else(|| "clang++".into());
+        success(
+            Command::new(clang)
+                .args(["-std=c++17", "-O2", "-Werror", "-I"])
+                .arg(root)
+                .arg("tests/gpu/aiv_atomic.cpp")
+                .arg("-o")
+                .arg(&model),
+        );
+        success(&mut Command::new(model));
+    }
+    let backend = std::env::var("CSXX_TEST_GPU").unwrap_or_else(|_| "cpu".into());
+    assert_eq!(
+        success(gpu("run", root, &backend).arg("--release")),
+        "Exclusive atomics passed 4099 tickets and 22 overloads\n"
+    );
+    let probe = root.join("Bad.csxx");
+    for (prefix, helper, reason) in [
+        ("", "", "cross-grid atomics"),
+        ("", "GridExclusive();", "start of a public kernel"),
+        (
+            "if (threadIdx.x == 0) GridExclusive();",
+            "",
+            "start of a public kernel",
+        ),
+        (
+            "GridExclusive(); GridExclusive();",
+            "",
+            "start of a public kernel",
+        ),
+    ] {
+        fs::write(
+            &probe,
+            format!(
+                "static unsafe class Kernels {{
+            static void Update(int* p) {{ {helper} atomicAdd(p,1); }}
+            public static void Owner(int* p) {{ GridExclusive(); Update(p); }}
+            public static void Run(int* p) {{ {prefix} Update(p); }}
+        }}"
+            ),
+        )
+        .unwrap();
+        let result = gpu("check", &probe, "ascend-a2").output().unwrap();
+        assert!(
+            !result.status.success() && String::from_utf8_lossy(&result.stderr).contains(reason),
+            "{result:?}"
+        );
+    }
+}
+
+#[test]
 fn atomic_transitions_and_bool_arguments() {
     let root = Path::new("examples/GpuAtomics");
     for (backend, cas, fence) in [

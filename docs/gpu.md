@@ -88,6 +88,24 @@ flushes the exact logical byte count. All other targets retain the original
 thread mapping. See [the compiler notes](gpu-compiler-next.zh-CN.md) for
 the checks, failure cases and limits.
 
+## Atomic updates inside one grid
+
+[GpuGridAtomics](../examples/GpuGridAtomics/Kernels.csxx) exercises all
+22 supported 32-bit overloads with the same source. `GridExclusive();`
+must be the first statement of the public kernel. This is the caller's
+promise that no other grid, device or host thread accesses the atomic
+targets until this launch completes. Order earlier and later uses on one
+stream or join them with events. Never use it for inter-grid signaling,
+host polling or unsynchronized concurrent launches.
+
+NVIDIA, Ascend SIMT and CPU retain their normal atomic operations. A2/A3
+use one serial AIV and return the previous value for each logical lane.
+The order is one valid serialization. A parallel backend may allocate
+tickets in a different order. A2/A3 reject unmarked atomic updates,
+partitioned block I/O with atomics, shared arrays and barriers. The
+compiler tracks calls through helpers and reports `grid_exclusive` in the
+effects metadata. The assertion itself emits no device call.
+
 ## One-layer transformer
 
 [TorchTransformer](../examples/TorchTransformer/Program.csxx) runs a
@@ -1909,7 +1927,8 @@ The optional oracle requires NumPy and PyTorch. Supply a device with
   Thread creation failure returns 701 and a mismatched barrier can return 719.
   This executor cannot certify race freedom or hardware performance.
 - On A2/A3 a single vector core iterates logical coordinates for independent
-  kernels. This path rejects shared storage, atomics and block barriers.
+  kernels. This path rejects shared storage, cross-grid atomics and block
+  barriers. See [exclusive grid updates](#atomic-updates-inside-one-grid).
   It accepts [scalar operations](../runtime/gpu/aiv_scalar.hpp) and
   [vector-assisted functions](../runtime/gpu/aiv_math.hpp)
   including `expf`, `expm1f`, `logf`, `log1pf`, `sqrtf`, `rsqrtf`,

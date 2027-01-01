@@ -9,7 +9,7 @@ use super::{Backend, blocks::Plan as BlockPlan, check::Module, records::Entry};
 use crate::hir::{Function, Type};
 pub(super) use abi::launch_abi;
 pub(super) use abi::width;
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 use std::fmt::Write;
 
 pub(super) fn name(f: &Function) -> Result<&str> {
@@ -437,6 +437,30 @@ pub(super) fn device(module: &Module, backend: Backend) -> Result<String> {
             Backend::Nvidia => unreachable!(),
         });
         out.push_str(include_str!("../../runtime/gpu/image.hpp"));
+    }
+    if backend == Backend::AscendA2 {
+        let mut needs_atomic = false;
+        for (id, f) in funcs.clone() {
+            let sync = module.sync[id];
+            if !sync.atomic {
+                continue;
+            }
+            needs_atomic = true;
+            if module.entries.contains(name(f)?) {
+                ensure!(
+                    sync.exclusive,
+                    "{}: cross-grid atomics are unavailable on serial Atlas A2/A3. Use GridExclusive() only for launch-private targets",
+                    name(f)?
+                );
+                ensure!(
+                    !module.blocks.contains_key(&id) && !module.tiles.contains_key(&id),
+                    "GridExclusive atomics require a single serial AIV grid"
+                );
+            }
+        }
+        if needs_atomic {
+            out.push_str(include_str!("../../runtime/gpu/aiv_atomic.hpp"));
+        }
     }
     module.globals.declarations(&mut out, backend)?;
     let infer_pointers = backend == Backend::AscendA2 && !module.spaces.is_empty();

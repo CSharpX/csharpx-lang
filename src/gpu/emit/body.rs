@@ -483,6 +483,12 @@ impl Body<'_> {
                 values.push("lane".into());
                 format!("csxx_aiv_{}", &s[4..])
             }
+            Some(s) if serial && s.starts_with("gpu_atomic_") => {
+                // The entry guard in device() has established a single
+                // executing AIV with no cross-grid communication.
+                self.effects += 1;
+                format!("csxx_grid_{}", &s["gpu_atomic_".len()..])
+            }
             Some(s) if serial => bail!(
                 "{} is unavailable on serial Atlas A2/A3",
                 s.trim_start_matches("gpu_")

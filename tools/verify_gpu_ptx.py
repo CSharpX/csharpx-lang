@@ -7,7 +7,7 @@ import subprocess
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
-EXAMPLES = ("GpuVectorAdd", "GpuIpc", "GpuSymbols", "GpuConditional", "GpuBlocks", "GpuTile", "GpuOptimizer", "GpuReduction", "GpuAtomics", "GpuPitch", "GpuGeneric", "GpuMixed", "GpuStreams",
+EXAMPLES = ("GpuVectorAdd", "GpuIpc", "GpuSymbols", "GpuConditional", "GpuBlocks", "GpuTile", "GpuOptimizer", "GpuReduction", "GpuAtomics", "GpuGridAtomics", "GpuPitch", "GpuGeneric", "GpuMixed", "GpuStreams",
             "GpuCollectives", "GpuPrecision", "GpuVolume", "GpuMatmul", "GpuDevices", "GpuMemory", "GpuManaged",
             "GpuScratch", "GpuDescriptors", "GpuGraph", "GpuGraphMemory", "GpuCapture", "GpuPools", "GpuHost", "GpuArrays", "GpuTextures", "GpuLaunch", "GpuDag", "TorchMatmul")
 
@@ -104,6 +104,7 @@ def verify(compiler, clang, toolkit, arch, sdk, directory, name, source):
         "GpuReduction": [r"bar\.sync", r"(atom|red)\."],
         "GpuAtomics": [r"(atom|red)\.[^\s]*shared", r"atom\.[^\s]*cas\.",
                        r"(membar|fence)\."],
+        "GpuGridAtomics": [r"atom\.[^\s]*cas\.", r"atom\.[^\s]*add\.f32"],
         "TorchMatmul": [r"bar\.sync", r"\.shared\s"],
         "GpuMatmul": [r"shfl\.sync\.bfly", r"bar\.sync", r"\.shared\s", r"fma\.rn\.f32"],
         "Math": [r"\.f64\b"],

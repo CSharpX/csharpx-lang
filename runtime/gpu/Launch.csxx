@@ -96,6 +96,32 @@ public static partial class Cuda
     public static int cudaLaunchKernel(nint func, dim3 gridDim, dim3 blockDim, nint args, ulong sharedMem)
         => cudaLaunchKernel(func,gridDim,blockDim,args,sharedMem,IntPtr.Zero);
 
+    // CSharpX extension. Return the limit for the complete grid, since
+    // the portable schedulers have no CUDA per-SM occupancy model.
+    public static int CooperativeGridCapacity(out int blocks, nint func, int blockSize)
+    {
+        blocks = 0;
+        if (blockSize <= 0 || blockSize > 1024) return cudaErrorInvalidConfiguration;
+#if CSXX_NVIDIA
+        int status = cudaGetDevice(out int device);
+        if (status != 0) return status;
+        status = cudaDeviceGetAttribute(out int supported,cudaDevAttrCooperativeLaunch,device);
+        if (status != 0 || supported == 0) return status == 0 ? cudaErrorNotSupported : status;
+        status = cudaDeviceGetAttribute(out int cores,cudaDevAttrMultiProcessorCount,device);
+        if (status != 0) return status;
+        status = cudaOccupancyMaxActiveBlocksPerMultiprocessor(out int perCore,func,blockSize,0UL);
+        if (status != 0) return status;
+        long capacity = (long)cores * perCore;
+        blocks = capacity > 65535L ? 65535 : (int)capacity;
+#else
+        if (KernelLayout(func,out _) == null) return cudaErrorInvalidDeviceFunction;
+        if (func.ToInt64() < 0L) return cudaErrorNotSupported;
+        int limit = GridLimit(func);
+        blocks = limit > 0 ? limit / blockSize : 1;
+#endif
+        return blocks > 0 ? cudaSuccess : cudaErrorInvalidConfiguration;
+    }
+
 #if CSXX_NVIDIA
     [DllImport("cudart")]
     public static extern int cudaLaunchKernel(nint func, dim3 gridDim, dim3 blockDim, nint args, ulong sharedMem, nint stream);
@@ -148,14 +174,18 @@ public static partial class Cuda
 #endif
     }
 
-    internal static bool NeedsGridBarrier(nint func)
+    // Zero means no required barrier. A negative limit means one logical
+    // block. A positive limit is the capacity of a packed physical block.
+    private static int GridLimit(nint func)
     {
 #if CSXX_GPU_HOST
-        return Kernels.__csxxGridBarrier(func);
+        return Kernels.__csxxGridLimit(func);
 #else
-        return false;
+        return 0;
 #endif
     }
+
+    internal static bool NeedsGridBarrier(nint func) => GridLimit(func) != 0;
 
     public static int cudaFuncGetName(out string name, nint func)
         => KernelLayout(func, out name) == null ? cudaErrorInvalidDeviceFunction : cudaSuccess;
@@ -200,7 +230,11 @@ public static partial class Cuda
         if (grid.x == 0 || grid.y == 0 || grid.z == 0 || block.x == 0 || block.y == 0 || block.z == 0 ||
             grid.x > 65535U / grid.y / grid.z || block.z > 64 || block.x > 1024U / block.y / block.z)
             return cudaErrorInvalidConfiguration;
-        if (NeedsGridBarrier(func) && (grid.x != 1U || grid.y != 1U || grid.z != 1U)) return cudaErrorCooperativeLaunchTooLarge;
+        if (NeedsGridBarrier(func))
+        {
+            int status = CheckCooperativeGrid(func,grid,block);
+            if (status != cudaSuccess) return status;
+        }
         if (layout.Length != 0 && args == IntPtr.Zero) return cudaErrorInvalidValue;
         nint* argv = (nint*)args;
         for (int i = 0; i < layout.Length; i++) if (argv[i] == IntPtr.Zero) return cudaErrorInvalidValue;
@@ -214,7 +248,7 @@ public static partial class Cuda
                                               ulong sharedMem, nint stream, GpuLaunchHints hints)
     {
         int rc = ValidateLaunch(func,gridDim,blockDim,args,sharedMem,out _);
-        if (rc == cudaSuccess && hints.Cooperative != 0) rc = CheckCooperativeGrid(func,gridDim);
+        if (rc == cudaSuccess && hints.Cooperative != 0) rc = CheckCooperativeGrid(func,gridDim,blockDim);
         if (rc != cudaSuccess) return rc;
 #if CSXX_GPU_HOST
         return Kernels.__csxxLaunch(func,gridDim,blockDim,(nint*)args,stream,hints);
@@ -280,12 +314,16 @@ public static partial class Cuda
         => KernelLayout(func, out _) == null ? cudaErrorInvalidDeviceFunction : cudaDeviceSetCacheConfig(cacheConfig);
     public static int cudaFuncSetSharedMemConfig(nint func, int config)
         => KernelLayout(func, out _) == null ? cudaErrorInvalidDeviceFunction : cudaDeviceSetSharedMemConfig(config);
-    // The portable scheduler guarantees residency of one logical block.
-    // A tile handle has sentinel dimensions and cannot prove that bound.
-    internal static int CheckCooperativeGrid(nint func, dim3 grid)
+    internal static int CheckCooperativeGrid(nint func, dim3 grid, dim3 block)
     {
         if (func.ToInt64() < 0L) return cudaErrorNotSupported;
-        return grid.x == 1U && grid.y == 1U && grid.z == 1U ? cudaSuccess : cudaErrorCooperativeLaunchTooLarge;
+        if (grid.x == 0 || grid.y == 0 || grid.z == 0 || block.x == 0 || block.y == 0 || block.z == 0 ||
+            grid.x > 65535U / grid.y / grid.z || block.z > 64 || block.x > 1024U / block.y / block.z)
+            return cudaErrorInvalidConfiguration;
+        int limit = GridLimit(func);
+        uint capacity = limit > 0 ? (uint)limit / block.x / block.y / block.z : 1U;
+        if (capacity == 0U) return cudaErrorInvalidConfiguration;
+        return grid.x * grid.y * grid.z <= capacity ? cudaSuccess : cudaErrorCooperativeLaunchTooLarge;
     }
 
     public static int cudaLaunchCooperativeKernel(nint func, dim3 gridDim, dim3 blockDim, nint args, ulong sharedMem, nint stream)

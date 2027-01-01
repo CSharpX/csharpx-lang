@@ -4,6 +4,7 @@
 #include <cassert>
 #include <cstdint>
 #include <cstring>
+#include <initializer_list>
 #define __aicore__
 #define __global__
 #define __vector__
@@ -85,6 +86,17 @@ static void verify(int n) {
     }
 }
 int main() {
+    // Reach across both lane and block boundaries, including the last
+    // block's wraparound. The full 1024-lane case exercises the UB limit.
+    for (int bx : {3, 8}) {
+        const int n = 2*2*2*bx*4*4;
+        serial_Exchange(out+1, 5, true, -7, 2,2,2, bx,4,4);
+        assert(out[0] == 0 && out[n+1] == 0);
+        for (int i=0; i<n; ++i) {
+            assert(out[i+1] == ((i+1) % n)*5 - 7);
+            out[i+1] = 0;
+        }
+    }
     serial_Warp(out+1, 2,1,1, 8,4,2);
     verify(128);
     serial_Groups(out+1, 1,1,1, 37,1,1);

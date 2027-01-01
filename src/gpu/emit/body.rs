@@ -61,6 +61,13 @@ pub(super) fn emit(
         },
     };
     let mut body = fresh();
+    if entry && matches!(backend, Backend::Cpu | Backend::Ascend) && module.sync[id].logical_lane {
+        writeln!(
+            out,
+            "    const CsxxLane csxx_lane = csxx_packed_lane(int(threadIdx.x), {});",
+            super::AXES
+        )?;
+    }
     if entry && backend == Backend::Ascend && module.sync[id].vote {
         writeln!(out, "    __ubuf__ int32_t csxx_votes[1];")?;
         body.shared_bytes = 4;
@@ -348,7 +355,18 @@ impl Body<'_> {
                 } else {
                     ""
                 };
-                let object = ["threadIdx", "blockIdx", "blockDim", "gridDim"][i / 3];
+                let object = if matches!(self.backend, Backend::Cpu | Backend::Ascend)
+                    && self.module.sync[self.function].logical_lane
+                {
+                    [
+                        "csxx_lane.tid",
+                        "csxx_lane.bid",
+                        "csxx_lane.block",
+                        "csxx_lane.grid",
+                    ][i / 3]
+                } else {
+                    ["threadIdx", "blockIdx", "blockDim", "gridDim"][i / 3]
+                };
                 let axis = ["x", "y", "z"][i % 3];
                 format!("static_cast<int32_t>({prefix}{object}.{axis})")
             }
@@ -535,6 +553,15 @@ impl Body<'_> {
             None => {
                 self.effects += 1;
                 self.module.globals.args(&mut values, id, self.backend);
+                if matches!(self.backend, Backend::Cpu | Backend::Ascend)
+                    && self.module.sync[id].logical_lane
+                {
+                    values.push(if self.module.sync[self.function].logical_lane {
+                        "csxx_lane".into()
+                    } else {
+                        "csxx_native_lane()".into()
+                    });
+                }
                 if serial {
                     values.push("lane".into());
                 } else if ascend && self.module.sync[id].vote {

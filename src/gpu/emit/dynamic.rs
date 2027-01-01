@@ -48,7 +48,8 @@ impl Table {
         }
 
         if binding.grid {
-            writeln!(self.grid, "        if (func == {handle}) return true;")?;
+            let max = binding.grid_limit.map_or(-1, |v| v as i32);
+            writeln!(self.grid, "        if (func == {handle}) return {max};")?;
         }
         let mut sizes = String::new();
         let mut args = String::new();
@@ -95,7 +96,7 @@ impl Table {
             )?;
             writeln!(
                 out,
-                "    internal static bool __csxxGridBarrier(nint func)\n    {{\n{}        return false;\n    }}",
+                "    internal static int __csxxGridLimit(nint func)\n    {{\n{}        return 0;\n    }}",
                 self.grid
             )?;
             writeln!(

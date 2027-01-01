@@ -14,14 +14,8 @@ try
     // A single source uses a second block only when the backend can prove
     // enough resident capacity. This exercises a cross-block neighbour.
     nint kernel = Kernel("Exchange");
-    int status = cudaOccupancyMaxActiveBlocksPerMultiprocessor(out int perCore,kernel,threads,0UL);
-    int blocks = 1;
-    if (status != cudaErrorNotSupported)
-    {
-        Check(status);
-        Check(cudaDeviceGetAttribute(out int cores,cudaDevAttrMultiProcessorCount,0));
-        if ((long)cores*perCore >= 2) blocks = 2;
-    }
+    Check(CooperativeGridCapacity(out int capacity,kernel,threads));
+    int blocks = capacity < 2 ? 1 : 2;
     int count = blocks*threads;
     ulong bytes = (ulong)count*4UL;
     Check(cudaMalloc(out data,bytes));
@@ -44,12 +38,6 @@ try
                 argv[2] = (nint)(&positive);
                 argv[3] = (nint)(&bias);
                 Check(cudaLaunchCooperativeKernel(kernel,new dim3(blocks),new dim3(threads),(nint)argv,0UL,stream));
-                // The portable scheduler can guarantee one resident block.
-                if (status == cudaErrorNotSupported &&
-                    (cudaLaunchCooperativeKernel(kernel,new dim3(2),new dim3(threads),(nint)argv,0UL,stream)
-                    != cudaErrorCooperativeLaunchTooLarge ||
-                    Kernels.Exchange(2,threads,data,scale,positive,bias,stream) != cudaErrorCooperativeLaunchTooLarge))
-                    throw new Exception("A grid larger than the residency limit must fail before launch");
             }
             Check(cudaStreamSynchronize(stream));
             Check(cudaMemcpy(host,data,bytes,cudaMemcpyDeviceToHost));

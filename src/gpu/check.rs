@@ -444,6 +444,8 @@ fn declarations(class: &Class) -> Result<HashSet<String>> {
 pub(super) struct Sync {
     pub block: bool,
     pub grid: bool,
+    pub local_barrier: bool,
+    pub logical_lane: bool,
     pub shared: bool,
     pub frame: Option<super::emit::Frame>,
     pub vote: bool,
@@ -458,6 +460,12 @@ pub(super) struct Sync {
 }
 
 impl Sync {
+    // A physical block can contain multiple logical blocks only if
+    // threads cannot observe their physical grouping.
+    pub fn pack_grid(self) -> bool {
+        self.grid && !self.local_barrier && !self.shared && !self.warp
+    }
+
     pub fn grouped(self) -> bool {
         self.block || self.shared || self.warp
     }
@@ -519,7 +527,8 @@ fn check_calls(program: &mut hir::Program, entries: &HashSet<String>) -> Result<
         }
         sync[id].vote = symbol.starts_with("gpu_syncthreads_");
         sync[id].grid = symbol == "gpu_grid_sync";
-        sync[id].block = sync[id].grid || sync[id].vote || symbol == "gpu_syncthreads";
+        sync[id].local_barrier = sync[id].vote || symbol == "gpu_syncthreads";
+        sync[id].block = sync[id].grid || sync[id].local_barrier;
         sync[id].shared = symbol.starts_with("gpu_shared_");
         sync[id].warp = symbol.starts_with("gpu_warp_");
         sync[id].warp_match_reduce =
@@ -567,6 +576,7 @@ fn check_calls(program: &mut hir::Program, entries: &HashSet<String>) -> Result<
         for &caller in &callers[id] {
             sync[caller].block |= sync[id].block;
             sync[caller].grid |= sync[id].grid;
+            sync[caller].local_barrier |= sync[id].local_barrier;
             sync[caller].shared |= sync[id].shared;
             sync[caller].vote |= sync[id].vote;
             sync[caller].warp |= sync[id].warp;
@@ -586,6 +596,12 @@ fn check_calls(program: &mut hir::Program, entries: &HashSet<String>) -> Result<
         bail!("{loc}: '{name}' reaches a recursive device call");
     }
     kernels.retain(|&id| sync[id].block || sync[id].warp);
+    // Propagate logical coordinates from packed entry points down through
+    // the call graph. A helper can also be used by an unpacked caller.
+    for &id in order.iter().rev() {
+        sync[id].logical_lane = (kernels.contains(&id) && sync[id].pack_grid())
+            || callers[id].iter().any(|&caller| sync[caller].logical_lane);
+    }
     Ok(CallSummary {
         barriers: kernels,
         sync,

@@ -738,7 +738,7 @@ internal static unsafe partial class GpuGraphs
             }
             if (data.Kind == Cuda.cudaGraphNodeTypeKernel && v->Hints.Cooperative != 0)
             {
-                rc = Cuda.CheckCooperativeGrid(data.Kernel.func,data.Kernel.gridDim);
+                rc = Cuda.CheckCooperativeGrid(data.Kernel.func,data.Kernel.gridDim,data.Kernel.blockDim);
                 if (rc != Cuda.cudaSuccess) return rc;
             }
             rc = SnapshotNode((GpuGraphStorage*)owner,data,executable,out GraphParams next,out nint problem);

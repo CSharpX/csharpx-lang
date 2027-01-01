@@ -502,7 +502,7 @@ GPU_FILES = (
     "tools/verify_gpu_images.py",
     "runtime/gpu/Cuda.csxx", "runtime/gpu/Streams.csxx", "runtime/gpu/Memory.csxx", "runtime/gpu/Managed.csxx", "runtime/gpu/Volume.csxx", "runtime/gpu/AscendMm.csxx", "runtime/gpu/cpu.hpp",
     "runtime/gpu/integer.hpp", "runtime/gpu/reduced.hpp", "runtime/gpu/ascend_vote.hpp", "runtime/gpu/ascend_warp.hpp", "runtime/gpu/aiv_math.hpp",
-    "runtime/gpu/warp_device.hpp", "runtime/gpu/aiv_warp.hpp",
+    "runtime/gpu/warp_device.hpp", "runtime/gpu/aiv_warp.hpp", "runtime/gpu/grid.hpp",
     "src/gpu/warp.rs", "src/gpu/warp/masks.rs",
     "runtime/gpu/aiv_scalar.hpp",
     "runtime/gpu/aiv_atomic.hpp",

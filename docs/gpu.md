@@ -1553,9 +1553,16 @@ calls, including branches on block indices and block vote results. Typed
 launchers select `cudaLaunchCooperativeKernel` on NVIDIA and pass the address
 of each original-width value. With raw CUDA handles, explicitly request
 cooperative launch and check [occupancy](https://docs.nvidia.com/cuda/archive/12.6.0/cuda-runtime-api/group__CUDART__EXECUTION.html)
-before selecting a multi-block grid. The CPU and Ascend models guarantee
-residency of one block. They reject larger cooperative grids with
-`cudaErrorCooperativeLaunchTooLarge` (720) before dispatch, including during
+before selecting a multi-block grid. The CSharpX helper
+`CooperativeGridCapacity(out int blocks, nint func, int blockSize)` returns
+the full grid limit at zero dynamic shared memory. NVIDIA uses the current
+device's multiprocessor count and CUDART occupancy. CPU and Ascend use one
+physical block. They can pack several logical blocks if the entry uses
+grid barriers and no block barriers, votes, shared storage or warp operations.
+`gpu plan` reports `packed_grid_max_threads` for eligible kernels. Divide it
+by the logical block size to get the grid capacity. This limit includes AIV
+scratch space. Other cooperative launches allow one logical block. Larger
+grids fail with `cudaErrorCooperativeLaunchTooLarge` (720), including during
 capture and graph updates. Capture preserves the cooperative attribute.
 Disabling it for a node that requires a grid barrier is an error.
 

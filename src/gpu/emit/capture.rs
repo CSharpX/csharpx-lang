@@ -13,6 +13,7 @@ pub(super) struct Binding<'a> {
     pub id: usize,
     pub tile: bool,
     pub grid: bool,
+    pub grid_limit: Option<usize>,
     pub public: bool,
     pub trace: bool,
 }
@@ -185,10 +186,21 @@ impl Binding<'_> {
             )?;
         }
         if self.grid {
-            writeln!(
-                out,
-                "        if (gx != 1 || gy != 1 || gz != 1) return Cuda.cudaErrorCooperativeLaunchTooLarge;"
-            )?;
+            if let Some(max) = self.grid_limit {
+                writeln!(
+                    out,
+                    "        if (bx * by * bz > {max}) return Cuda.cudaErrorInvalidConfiguration;"
+                )?;
+                writeln!(
+                    out,
+                    "        if (gx * gy * gz > {max} / bx / by / bz) return Cuda.cudaErrorCooperativeLaunchTooLarge;"
+                )?;
+            } else {
+                writeln!(
+                    out,
+                    "        if (gx != 1 || gy != 1 || gz != 1) return Cuda.cudaErrorCooperativeLaunchTooLarge;"
+                )?;
+            }
             writeln!(out, "        hints.Cooperative = 1;")?;
         }
         writeln!(out, "        long* packet = stackalloc long[{slots}];")?;

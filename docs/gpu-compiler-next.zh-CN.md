@@ -3271,3 +3271,12 @@ int sum = __reduce_add_sync(mask, value);
 - **可移植运行时**　[Launch.csxx](../runtime/gpu/Launch.csxx) 与图节点更新共用检查。捕获、拷贝属性、替换参数、实例化和重放必须守住驻留上限，检查失败后旧参数、提示和节点数不能改变。固定分区接受共享内存比例偏好，动态分配超过实际能力返回 801。当前 CPU 和昇腾仅保证单块，超过上限返回 720。不能用多块各自的块屏障代替全局屏障，也不能让先驻留的块自旋占满所有核。
 - **下一步实现**　给 [wave.rs](../src/gpu/emit/body/wave.rs) 的每个同步点标注 `warp / block / grid`。跨网格阶段切分时先计算跨阶段活跃值，为每个线程及每个块的共享对象分配不同槽位。地址为 `((linearBlock * threads + linearLane) * stride + fieldOffset)`，乘加用检查过的 64 位字节数。一次完成所有块的写入后再读下一阶段。超出本地预算时由主机同一 stream 拆分多次启动，临时区必须活到最后一个阶段，图重放时重新绑定。不能证明阶段次序和活跃值布局时保留 720。
 - **验收**　[GpuGridSync](../examples/GpuGridSync) 用 37 线程、两次屏障、私有 helper、跨末尾回绕、两种入口。[GridCapture.csxx](../tests/gpu/GridCapture.csxx) 校验拒绝超额捕获后仍能录制、不能取消强制协作、重放逐元素相等。`cargo test --test gpu -- cooperative_`、`tools/verify_gpu_ptx.py` 对 sm_75 和 sm_80 各检查 409 项入口。设备验证还须跑相邻块读写、超额返回值和超时测试。
+
+## P0.95　一个物理块运行多块网格
+
+这一步扩展了 P0.94 的单块限制。`__grid_sync()`、`Cuda.CooperativeGridCapacity(out int blocks,nint func,int blockSize)` 都是 CSharpX 扩展。[GpuGridSync](../examples/GpuGridSync) 同时演示强类型启动与指针数组启动，未依赖设备型号。
+
+1. [check.rs](../src/gpu/check.rs) 先按被调函数到调用者的顺序合并同步信息，保留 `local_barrier` 和 `grid` 两个位。可打包条件为 `grid && !local_barrier && !shared && !warp`。块内投票属于本地屏障。然后反向遍历调用图，将 `logical_lane` 下传至被打包的入口可达的所有 helper。普通入口若也调用相同 helper，应传入原生坐标。
+2. [grid.hpp](../runtime/gpu/grid.hpp) 和 [aiv_warp.hpp](../runtime/gpu/aiv_warp.hpp) 都按 x 最快的顺序解码。把物理线程号依次除余 `bx, by, bz, gx, gy`，取出的余数依次为线程 x/y/z、块 x/y，最后的商为块 z。CPU 和 950 把原六维参数作为隐藏实参传给打包入口。A2/A3 把所有逻辑块放入同一次分阶段执行，网格屏障两侧的活跃数据各按线性线程号隔开。普通 warp 或块执行仍使用原始块原点。
+3. [emit.rs](../src/gpu/emit.rs) 的 `packed_lanes` 对 CPU 和 950 取 1024，A2/A3 取 `aiv_frame.max_block_threads`。该值已扣除共享、数学和活跃变量工作区。`gpu plan` 输出 `packed_grid_max_threads`。先验证每个维度以及单块线程数和网格块数，再判断 `gx*gy*gz > limit/bx/by/bz`，通过后才构造六维乘积。容量是整个网格的，不能再乘物理核心数。NVIDIA 继续使用原生网格和 CUDA occupancy。
+4. 测试 `cooperative_grid_remaps_3d_indices_only_for_eligible_calls` 在 CPU 和 950 生成代码上运行同一个坐标 helper，覆盖 96 线程打包和普通网格，以及局部屏障对打包的否决。`aiv_collectives_cover_warps_blocks_helpers_and_single_evaluation` 用主机地址空间模型运行 A2/A3 源码，8 块共 384 和 1024 个线程，逐元素检查两次同步与缓冲区哨兵。`GridCapture.csxx` 覆盖 2×37 成功和 28×37 超额。以上均未验证芯片时序。超过片上预算的跨核同步仍需 P0.94 的阶段切分。

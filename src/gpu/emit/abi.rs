@@ -104,6 +104,9 @@ pub(in crate::gpu) fn launch_abi<'a>(
         if let Some(frame) = module.sync[id].frame {
             entries.get_mut(entry).unwrap()["aiv_frame"] = serde_json::to_value(frame)?;
         }
+        if let Some(max) = super::packed_lanes(module.sync[id], backend) {
+            entries.get_mut(entry).unwrap()["packed_grid_max_threads"] = json!(max);
+        }
     }
     Ok(entries)
 }

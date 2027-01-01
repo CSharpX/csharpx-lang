@@ -198,6 +198,13 @@ fn signature(
         }
     }
     module.globals.parameters(&mut parameters, id, backend)?;
+    if matches!(backend, Backend::Cpu | Backend::Ascend) && module.sync[id].logical_lane {
+        parameters.push(if entry {
+            DIMS.into()
+        } else {
+            "const CsxxLane& csxx_lane".into()
+        });
+    }
     if !entry && vote && backend == Backend::Ascend {
         parameters.push("__ubuf__ int32_t* csxx_votes".into());
     }
@@ -222,6 +229,11 @@ fn signature(
 
 const DIMS: &str = "int gx, int gy, int gz, int bx, int by, int bz";
 const AXES: &str = "gx, gy, gz, bx, by, bz";
+
+fn packed_lanes(sync: super::check::Sync, backend: Backend) -> Option<usize> {
+    (backend != Backend::Nvidia && sync.pack_grid())
+        .then(|| sync.frame.map_or(1024, |f| f.max_block_threads))
+}
 
 // One AIV owns all writes. Multiple scalar workers updating distinct words of
 // the same GM cache line would lose updates. A lane return exits only gpu_NAME.
@@ -330,6 +342,10 @@ fn aiv_grid(
         )?;
     }
     for (group, prefix) in [("blockIdx", "g"), ("threadIdx", "b")] {
+        if sync.pack_grid() {
+            args.push("0, gx * gy * gz * bx * by * bz, storage".into());
+            break;
+        }
         if group == "threadIdx" && sync.grouped() {
             if sync.block || sync.shared {
                 args.push("0, bx * by * bz, storage".into());
@@ -392,10 +408,6 @@ fn launcher(
     )?;
     // Division avoids overflowing a product of untrusted launch dimensions.
     out.push_str("    if (gx <= 0 || gy <= 0 || gz <= 0 || bx <= 0 || by <= 0 || bz <= 0 ||\n        gx > 65535 / gy / gz || bz > 64 || bx > 1024 / by / bz) return 9;\n");
-    if module.sync[id].grid && backend != Backend::Nvidia {
-        // Never substitute a block barrier in a multi-block grid.
-        out.push_str("    if (gx != 1 || gy != 1 || gz != 1) return 720;\n");
-    }
     if let Some(frame) = module.sync[id].frame
         && frame.max_block_threads < 1024
     {
@@ -407,6 +419,17 @@ fn launcher(
     }
     if let Some(plan) = blocks {
         plan.host_guard(out)?;
+    }
+    let sync = module.sync[id];
+    if sync.grid && backend != Backend::Nvidia {
+        if let Some(lanes) = packed_lanes(sync, backend) {
+            writeln!(
+                out,
+                "    if (gx * gy * gz > {lanes} / bx / by / bz) return 720;"
+            )?;
+        } else {
+            out.push_str("    if (gx != 1 || gy != 1 || gz != 1) return 720;\n");
+        }
     }
     let mut args = Vec::new();
     for p in &abi.params {
@@ -420,6 +443,14 @@ fn launcher(
     }
     module.globals.args(&mut args, id, backend);
     match backend {
+        Backend::Cpu if sync.pack_grid() => {
+            args.push(AXES.into());
+            writeln!(
+                out,
+                "    (void)stream;\n    return gpu_launch(dim3(1, 1, 1), dim3(gx * gy * gz * bx * by * bz, 1, 1), true, [=] {{ gpu_{name}({}); }});",
+                args.join(", ")
+            )?;
+        }
         Backend::Cpu => {
             writeln!(
                 out,
@@ -460,6 +491,14 @@ fn launcher(
             writeln!(
                 out,
                 "    return static_cast<int>(cudaLaunchCooperativeKernel(reinterpret_cast<const void*>(&gpu_{name}), dim3(gx,gy,gz), dim3(bx,by,bz), {argv}, 0, static_cast<cudaStream_t>(stream)));"
+            )?;
+        }
+        Backend::Ascend if sync.pack_grid() => {
+            args.push(AXES.into());
+            writeln!(
+                out,
+                "    gpu_{name}<<<dim3(1, 1, 1), dim3(gx * gy * gz * bx * by * bz, 1, 1), 0, stream>>>({});",
+                args.join(", ")
             )?;
         }
         Backend::Nvidia | Backend::Ascend => {
@@ -561,6 +600,16 @@ pub(super) fn device(module: &mut Module, backend: Backend) -> Result<String> {
         if backend == Backend::AscendA2 {
             out.push_str(include_str!("blocks/staging.hpp"));
         }
+    }
+    if matches!(backend, Backend::Cpu | Backend::Ascend)
+        && module.sync.iter().any(|s| s.logical_lane)
+    {
+        out.push_str(if backend == Backend::Cpu {
+            "#define CSXX_GRID_INLINE inline\n"
+        } else {
+            "#define CSXX_GRID_INLINE __aicore__ inline\n"
+        });
+        out.push_str(include_str!("../../runtime/gpu/grid.hpp"));
     }
     module.records.device(&mut out, backend)?;
     let funcs = module
@@ -845,6 +894,7 @@ pub(super) fn bindings(
             id,
             tile: tile.is_some(),
             grid: module.sync[id].grid,
+            grid_limit: packed_lanes(module.sync[id], backend),
             public: access == "public",
             trace,
         };

@@ -2272,6 +2272,7 @@ fn aiv_collectives_cover_warps_blocks_helpers_and_single_evaluation() {
     let path = model.path().join("Kernels.csxx");
     let collectives = include_str!("../examples/GpuCollectives/Kernels.csxx");
     let reduction = include_str!("../examples/GpuReduction/Kernels.csxx");
+    let grid = include_str!("../examples/GpuGridSync/Kernels.csxx");
     let extra = r#"
     static int Fold(uint mask, int* x)
     {
@@ -2365,8 +2366,14 @@ fn aiv_collectives_cover_warps_blocks_helpers_and_single_evaluation() {
     }
 "#;
     let source = format!(
-        "{}\n{extra}\n{}",
+        "{}\n{extra}\n{}\n{}",
         collectives.trim_end().strip_suffix('}').unwrap(),
+        grid.split_once('{')
+            .unwrap()
+            .1
+            .trim_end()
+            .strip_suffix('}')
+            .unwrap(),
         reduction.split_once('{').unwrap().1
     );
     fs::write(&path, source).unwrap();
@@ -2377,6 +2384,7 @@ fn aiv_collectives_cover_warps_blocks_helpers_and_single_evaluation() {
         assert_eq!(plan["dispatch"]["Mixed"], "ascend-serial-block");
         let abi = &plan["launch_abi"];
         assert_eq!(abi["Sum"]["aiv_frame"]["shared_bytes"], 128);
+        assert_eq!(abi["Exchange"]["packed_grid_max_threads"], 1024);
         assert_eq!(abi["Sum"]["aiv_frame"]["unoptimized_bytes_per_lane"], 20);
         assert_eq!(abi["Sum"]["aiv_frame"]["bytes_per_lane"], 16);
         assert_eq!(abi["Groups"]["aiv_frame"]["bytes_per_lane"], 96);
@@ -6260,6 +6268,97 @@ fn grouped_tile_launch_checks_physical_spans_before_copying() {
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
+fn cooperative_grid_remaps_3d_indices_only_for_eligible_calls() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("Kernels.csxx");
+    let source = include_str!("../examples/GpuGridSync/Kernels.csxx");
+    fs::write(
+        &path,
+        format!(
+            r#"{}
+        public static void Native(int* p) {{ p[Index()] = Index(); }}
+        public static void Local(int* p) {{
+            int i = Index();
+            __syncthreads();
+            Rendezvous();
+            p[i] = i;
+        }}
+    }}"#,
+            source.trim_end().strip_suffix('}').unwrap()
+        ),
+    )
+    .unwrap();
+    for backend in ["cpu", "ascend", "ascend-a2", "ascend-a3"] {
+        let plan: serde_json::Value =
+            serde_json::from_str(&success(&mut gpu("plan", &path, backend))).unwrap();
+        let abi = &plan["launch_abi"];
+        assert!(abi["Native"].get("packed_grid_max_threads").is_none());
+        assert!(abi["Local"].get("packed_grid_max_threads").is_none());
+        assert_eq!(abi["Exchange"]["packed_grid_max_threads"], 1024);
+        let cpp = success(&mut gpu("emit", &path, backend));
+        assert!(cpp.contains("gx != 1 || gy != 1 || gz != 1) return 720;"));
+        if backend.starts_with("ascend-a") {
+            continue;
+        }
+        assert!(cpp.contains("gpu_Index(csxx_native_lane())"));
+        let mut body = String::new();
+        if backend == "cpu" {
+            body.push_str(&cpp);
+        } else {
+            body.push_str("#include \"cpu.hpp\"\n#define __aicore__\n#define __global__\ninline void asc_syncthreads() { __syncthreads(); }\n");
+            let mut skip = false;
+            for line in cpp[cpp.find("#define CSXX_GRID_INLINE").unwrap()..].lines() {
+                if line.starts_with("extern \"C\" int gpu_launch_") {
+                    skip = true;
+                }
+                if !skip {
+                    body.push_str(line);
+                    body.push('\n');
+                }
+                if line == "}" {
+                    skip = false;
+                }
+            }
+        }
+        body.push_str(
+            r#"
+        #include <cassert>
+        int main() {
+            int data[98]{};
+            int rc = gpu_launch(dim3(1),dim3(96),true,[&]{
+                gpu_Exchange(data+1,3,false,-9,2,2,2,3,2,2);
+            });
+            assert(!rc && !data[0] && !data[97]);
+            for (int i=0; i<96; ++i) assert(data[i+1] == -3*((i+1)%96)-9);
+            rc = gpu_launch(dim3(2,2,2),dim3(3,2,2),false,[&]{ gpu_Native(data+1); });
+            assert(!rc);
+            for (int i=0; i<96; ++i) assert(data[i+1] == i);
+        }"#,
+        );
+        let model = dir.path().join("simt.cpp");
+        let exe = dir.path().join("simt");
+        fs::write(&model, body).unwrap();
+        let clang = std::env::var_os("CSXX_CLANG").unwrap_or_else(|| "clang++".into());
+        success(
+            Command::new(clang)
+                .args([
+                    "--driver-mode=g++",
+                    "-std=c++17",
+                    "-Werror",
+                    "-O2",
+                    "-pthread",
+                    "-Iruntime/gpu",
+                ])
+                .arg(model)
+                .arg("-o")
+                .arg(&exe),
+        );
+        success(&mut Command::new(exe));
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
 fn cooperative_capture_cannot_drop_the_required_grid_barrier() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
@@ -6293,7 +6392,14 @@ fn cooperative_barriers_preserve_parameter_width_and_require_grid_uniformity() {
             assert!(code.contains("static_cast<uint8_t>(v1)") && code.contains("(v2 != 0)"));
             assert!(code.contains("static_cast<int16_t>(v3)"));
         } else {
-            assert!(code.contains("gx != 1 || gy != 1 || gz != 1) return 720;"));
+            assert_eq!(layout["packed_grid_max_threads"], 1024);
+            assert!(code.contains("gx * gy * gz > 1024 / bx / by / bz) return 720;"));
+            if backend.starts_with("ascend-a") {
+                assert!(code.contains("0, gx * gy * gz * bx * by * bz, storage"));
+                assert!(!code.contains("for (lane.blockIdx"));
+            } else {
+                assert!(code.contains("csxx_packed_lane(int(threadIdx.x),"));
+            }
         }
     }
     assert_eq!(

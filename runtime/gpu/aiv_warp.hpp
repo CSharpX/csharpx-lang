@@ -23,7 +23,17 @@ __aicore__ inline GpuLane at(const GpuLane& origin, int index) {
     lane.threadIdx.x = index % lane.blockDim.x;
     index /= lane.blockDim.x;
     lane.threadIdx.y = index % lane.blockDim.y;
-    lane.threadIdx.z = index / lane.blockDim.y;
+    index /= lane.blockDim.y;
+    lane.threadIdx.z = index % lane.blockDim.z;
+    index /= lane.blockDim.z;
+    // Ordinary sweeps cover just the origin block. For a packed grid,
+    // origin is block zero and the lane array spans all logical blocks.
+    if (index) {
+        lane.blockIdx.x = index % lane.gridDim.x;
+        index /= lane.gridDim.x;
+        lane.blockIdx.y = index % lane.gridDim.y;
+        lane.blockIdx.z = index / lane.gridDim.y;
+    }
     return lane;
 }
 

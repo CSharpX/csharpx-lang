@@ -281,7 +281,7 @@ internal static unsafe partial class GpuGraphs
             int rc = hints.Set(attr,false,input);
             if (rc == 0 && hints.Cooperative == 0 && Cuda.NeedsGridBarrier(v->Data.Kernel.func)) return BadNode;
             if (rc == 0 && hints.Cooperative != 0)
-                rc = Cuda.CheckCooperativeGrid(v->Data.Kernel.func,v->Data.Kernel.gridDim);
+                rc = Cuda.CheckCooperativeGrid(v->Data.Kernel.func,v->Data.Kernel.gridDim,v->Data.Kernel.blockDim);
             if (rc == 0) v->Hints = hints;
             return rc;
         }
@@ -301,7 +301,7 @@ internal static unsafe partial class GpuGraphs
             if (from->Hints.Cooperative == 0 && Cuda.NeedsGridBarrier(to->Data.Kernel.func)) return BadNode;
             if (from->Hints.Cooperative != 0)
             {
-                int rc = Cuda.CheckCooperativeGrid(to->Data.Kernel.func,to->Data.Kernel.gridDim);
+                int rc = Cuda.CheckCooperativeGrid(to->Data.Kernel.func,to->Data.Kernel.gridDim,to->Data.Kernel.blockDim);
                 if (rc != Cuda.cudaSuccess) return rc;
             }
             to->Hints = from->Hints;

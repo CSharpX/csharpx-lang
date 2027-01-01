@@ -1294,6 +1294,32 @@ csxx gpu check examples/GpuGraph --backend ascend-a2
   Use the editable graph path for these tiles. The RI path still requires
   a separate workspace lifetime plan.
 
+### Graph user objects
+
+Use [CUDA user objects](https://docs.nvidia.com/cuda/archive/12.6.0/cuda-c-programming-guide/index.html#cuda-user-objects)
+for unmanaged resources shared between a graph and its executable instances.
+Create the object with a static `[UnmanagedCallersOnly] void Destroy(nint data)`
+and pass `Marshal.GetFunctionPointer(Destroy)`. Its data must remain valid
+until the callback runs. A managed delegate tied to the creating heap cannot
+be queued. The destructor must never call CUDA, wait on graph work or throw.
+
+```csharp
+Check(cudaUserObjectCreate(out nint owner,data,release,1U,cudaUserObjectNoDestructorSync));
+Check(cudaGraphRetainUserObject(graph,owner,1U,cudaGraphUserObjectMove));
+```
+
+After a successful move the graph owns that reference. On failure the
+caller still needs to release it. Without the move flag, the graph retains
+additional references. Cloning and instantiating copy the multiplicity of
+each reference, including nested owners. Updates replace the corresponding
+references only after validating the complete candidate. A previous Ascend
+launch retains old references through the next successful completion fence.
+The [portable implementation](../runtime/gpu/GraphUsers.csxx) dispatches
+callbacks on a worker outside the graph lock. Scheduler admission failure
+falls back to direct invocation outside the lock. Signal completion from
+the callback if needed. No CUDA wait operation waits for a destructor.
+See the [lifetime tests](../tests/gpu/GraphUsers.csxx).
+
 ### Explicit graph nodes
 
 [GpuDag](../examples/GpuDag/Program.csxx) adds the download before the

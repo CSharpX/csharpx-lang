@@ -1,0 +1,295 @@
+using System;
+using System.Runtime.InteropServices;
+using System.Threading;
+using System.Threading.Tasks;
+
+public static partial class Cuda
+{
+    public const uint cudaUserObjectNoDestructorSync = 1U;
+    public const uint cudaGraphUserObjectMove = 1U;
+
+    public static int cudaUserObjectCreate(out nint object_out, nint ptr, nint destroy, uint initialRefcount, uint flags)
+    {
+        object_out = IntPtr.Zero;
+        if (destroy == IntPtr.Zero || initialRefcount == 0U || initialRefcount > 2147483647U ||
+            flags != cudaUserObjectNoDestructorSync) return cudaErrorInvalidValue;
+        if (Marshal.IsLocalDelegatePointer(destroy)) return cudaErrorNotSupported;
+#if CSXX_NVIDIA
+        return CreateNativeUser(out object_out,ptr,destroy,initialRefcount,flags);
+#elif CSXX_GPU_HOST
+        return GpuGraphs.CreateUser(out object_out,ptr,destroy,initialRefcount);
+#else
+        return cudaErrorNotSupported;
+#endif
+    }
+
+    public static int cudaUserObjectRetain(nint obj) => cudaUserObjectRetain(obj,1U);
+    public static int cudaUserObjectRelease(nint obj) => cudaUserObjectRelease(obj,1U);
+    public static int cudaGraphRetainUserObject(nint graph, nint obj) => cudaGraphRetainUserObject(graph,obj,1U,0U);
+    public static int cudaGraphRetainUserObject(nint graph, nint obj, uint count)
+        => cudaGraphRetainUserObject(graph,obj,count,0U);
+    public static int cudaGraphReleaseUserObject(nint graph, nint obj) => cudaGraphReleaseUserObject(graph,obj,1U);
+
+#if CSXX_NVIDIA
+    [DllImport("cudart", EntryPoint = "cudaUserObjectCreate")]
+    private static extern int CreateNativeUser(out nint obj, nint ptr, nint destroy, uint initialRefcount, uint flags);
+    [DllImport("cudart")]
+    public static extern int cudaUserObjectRetain(nint obj, uint count);
+    [DllImport("cudart")]
+    public static extern int cudaUserObjectRelease(nint obj, uint count);
+    [DllImport("cudart")]
+    public static extern int cudaGraphRetainUserObject(nint graph, nint obj, uint count, uint flags);
+    [DllImport("cudart")]
+    public static extern int cudaGraphReleaseUserObject(nint graph, nint obj, uint count);
+#else
+    public static int cudaUserObjectRetain(nint obj, uint count)
+        => GpuGraphs.UserReferences(obj,count,true);
+    public static int cudaUserObjectRelease(nint obj, uint count)
+        => GpuGraphs.UserReferences(obj,count,false);
+    public static int cudaGraphRetainUserObject(nint graph, nint obj, uint count, uint flags)
+        => GpuGraphs.GraphReferences(graph,obj,count,flags,true);
+    public static int cudaGraphReleaseUserObject(nint graph, nint obj, uint count)
+        => GpuGraphs.GraphReferences(graph,obj,count,0U,false);
+#endif
+}
+
+#if CSXX_CPU || CSXX_ASCEND
+// Each reference is owned either by the caller or by a single graph,
+// instance or in-flight submission. Never follow a user-supplied address.
+internal struct GpuUserObject
+{
+    internal nint Next;
+    internal nint Id;
+    internal nint Data;
+    internal nint Destroy;
+    internal long Total;
+    internal long Caller;
+}
+
+internal struct GpuUserRef
+{
+    internal nint Next;
+    internal nint Object;
+    internal long Count;
+}
+
+internal static unsafe partial class GpuGraphs
+{
+    private static nint users;
+    private static nint retired;
+    private static bool drainingUsers;
+
+    internal static int CreateUser(out nint obj, nint data, nint destroy, uint count)
+    {
+        GpuUserObject* p = (GpuUserObject*)NativeMemory.AllocZeroed((nuint)sizeof(GpuUserObject));
+        obj = new IntPtr(0x4000000000000000L + Interlocked.Increment(ref sequence));
+        p->Id = obj;
+        p->Data = data;
+        p->Destroy = destroy;
+        p->Total = count;
+        p->Caller = count;
+        Enter();
+        p->Next = users;
+        users = (nint)p;
+        Exit();
+        return Cuda.cudaSuccess;
+    }
+
+    private static GpuUserObject* User(nint obj)
+    {
+        nint cursor = users;
+        while (cursor != IntPtr.Zero)
+        {
+            GpuUserObject* p = (GpuUserObject*)cursor;
+            if (p->Id == obj) return p;
+            cursor = p->Next;
+        }
+        return (GpuUserObject*)IntPtr.Zero;
+    }
+
+    private static void Subtract(GpuUserObject* p, long count)
+    {
+        p->Total -= count;
+        if (p->Total != 0L) return;
+        if (users == (nint)p) users = p->Next;
+        else
+        {
+            GpuUserObject* prior = (GpuUserObject*)users;
+            while (prior->Next != (nint)p) prior = (GpuUserObject*)prior->Next;
+            prior->Next = p->Next;
+        }
+        p->Next = retired;
+        retired = (nint)p;
+    }
+
+    internal static int UserReferences(nint obj, uint count, bool retain)
+    {
+        if (count == 0U || count > 2147483647U) return BadNode;
+        Enter();
+        try
+        {
+            GpuUserObject* p = User(obj);
+            if ((nint)p == IntPtr.Zero) return BadNode;
+            if (retain)
+            {
+                if (p->Total > long.MaxValue-count) return BadNode;
+                p->Caller += count;
+                p->Total += count;
+            }
+            else
+            {
+                if (p->Caller < count) return BadNode;
+                p->Caller -= count;
+                Subtract(p,count);
+            }
+            return Cuda.cudaSuccess;
+        }
+        finally { Exit(); }
+    }
+
+    private static GpuUserRef* NewReference(nint obj, long count, nint next)
+    {
+        GpuUserRef* link = (GpuUserRef*)NativeMemory.AllocZeroed((nuint)sizeof(GpuUserRef));
+        link->Object = obj;
+        link->Count = count;
+        link->Next = next;
+        return link;
+    }
+
+    internal static int GraphReferences(nint graph, nint obj, uint count, uint flags, bool retain)
+    {
+        if (count == 0U || count > 2147483647U || flags > Cuda.cudaGraphUserObjectMove) return BadNode;
+        Enter();
+        try
+        {
+            GpuGraphHandle* h = Find(graph,false);
+            GpuUserObject* p = User(obj);
+            if ((nint)h == IntPtr.Zero || (nint)p == IntPtr.Zero) return BadNode;
+            GpuGraphStorage* body = (GpuGraphStorage*)h->Storage;
+            if (body->Busy) return Cuda.cudaErrorNotReady;
+            GpuUserRef* link = (GpuUserRef*)body->Users;
+            GpuUserRef* prev = (GpuUserRef*)IntPtr.Zero;
+            while ((nint)link != IntPtr.Zero && link->Object != (nint)p)
+            {
+                prev = link;
+                link = (GpuUserRef*)link->Next;
+            }
+            if (retain)
+            {
+                bool move = flags == Cuda.cudaGraphUserObjectMove;
+                if (move ? p->Caller < count : p->Total > long.MaxValue-count) return BadNode;
+                if ((nint)link == IntPtr.Zero)
+                {
+                    link = NewReference((nint)p,0L,body->Users);
+                    body->Users = (nint)link;
+                }
+                link->Count += count;
+                if (move) p->Caller -= count;
+                else p->Total += count;
+            }
+            else
+            {
+                if ((nint)link == IntPtr.Zero || link->Count < count) return BadNode;
+                link->Count -= count;
+                if (link->Count == 0L)
+                {
+                    if ((nint)prev == IntPtr.Zero) body->Users = link->Next;
+                    else prev->Next = link->Next;
+                    NativeMemory.Free((void*)link);
+                }
+                Subtract(p,count);
+            }
+            return Cuda.cudaSuccess;
+        }
+        finally { Exit(); }
+    }
+
+    private static int CopyUsers(nint cursor, out nint copy)
+    {
+        copy = IntPtr.Zero;
+        while (cursor != IntPtr.Zero)
+        {
+            GpuUserRef* link = (GpuUserRef*)cursor;
+            GpuUserObject* p = (GpuUserObject*)link->Object;
+            if (p->Total > long.MaxValue-link->Count)
+            {
+                DropUsers(copy);
+                copy = IntPtr.Zero;
+                return BadNode;
+            }
+            copy = (nint)NewReference(link->Object,link->Count,copy);
+            p->Total += link->Count;
+            cursor = link->Next;
+        }
+        return Cuda.cudaSuccess;
+    }
+
+    private static void DropUsers(nint cursor)
+    {
+        while (cursor != IntPtr.Zero)
+        {
+            GpuUserRef* link = (GpuUserRef*)cursor;
+            cursor = link->Next;
+            Subtract((GpuUserObject*)link->Object,link->Count);
+            NativeMemory.Free((void*)link);
+        }
+    }
+
+    private static void RetireUsers(GpuGraphStorage* body, nint list)
+    {
+        if (list == IntPtr.Zero) return;
+#if CSXX_ASCEND
+        while (body->Parent != IntPtr.Zero) body = (GpuGraphStorage*)body->Parent;
+        if (body->Pending)
+        {
+            GpuUserRef* tail = (GpuUserRef*)list;
+            while (tail->Next != IntPtr.Zero) tail = (GpuUserRef*)tail->Next;
+            tail->Next = body->DeferredUsers;
+            body->DeferredUsers = list;
+            return;
+        }
+#endif
+        DropUsers(list);
+    }
+
+    // Unlink first, then run native callbacks on a worker without any
+    // registry lock. No stream or CUDA API waits for the destructor.
+    private static void Exit()
+    {
+        bool start = retired != IntPtr.Zero && !drainingUsers;
+        if (start) drainingUsers = true;
+        Interlocked.Exchange(ref gate,0);
+        if (start)
+        {
+            try { Task.Run(() => DispatchUsers()); }
+            catch (InvalidOperationException) { DispatchUsers(); }
+        }
+    }
+
+    private static void DispatchUsers()
+    {
+        while (true)
+        {
+            Enter();
+            nint cursor = retired;
+            retired = IntPtr.Zero;
+            if (cursor == IntPtr.Zero) drainingUsers = false;
+            Exit();
+            if (cursor == IntPtr.Zero) return;
+            while (cursor != IntPtr.Zero)
+            {
+                GpuUserObject* p = (GpuUserObject*)cursor;
+                cursor = p->Next;
+                nint fn = p->Destroy;
+                nint data = p->Data;
+                NativeMemory.Free((void*)p);
+#if CSXX_GPU_HOST
+                // A bad managed callback must not strand the rest of the queue.
+                try { Kernels.__csxxInvokeHost(fn,data); }
+                catch (Exception error) { Console.Error.WriteLine("GPU user object destructor failed. " + error.Message); }
+#endif
+            }
+        }
+    }
+}
+#endif

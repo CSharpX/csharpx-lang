@@ -1,4 +1,5 @@
 using System;
+using System.Threading;
 using System.Runtime.InteropServices;
 using static Cuda;
 
@@ -257,6 +258,9 @@ if (cudaStreamGetCaptureInfo_v3(ordered,out captureState,out captureId,out curre
 Check(cudaStreamEndCapture(ordered, out nint graph));
 Check(cudaStreamIsCapturing(ordered, out captureState));
 if (captureState != 0 || current != graph) throw new Exception("CANN capture handle");
+nint destructor = Marshal.GetFunctionPointer(StreamHost.Release);
+Check(cudaUserObjectCreate(out nint modelLife,new IntPtr(1),destructor,1U,1U));
+Check(cudaGraphRetainUserObject(graph,modelLife,1U,cudaGraphUserObjectMove));
 Check(cudaGraphInstantiateWithFlags(out nint firstExec, graph, 0UL));
 Check(cudaGraphInstantiate(out nint secondExec, graph));
 Check(cudaGraphDestroy(graph));
@@ -267,7 +271,9 @@ Check(cudaGraphExecDestroy(firstExec));
 Check(cudaGraphLaunch(secondExec, ordered));
 if (cudaGraphExecDestroy(secondExec) != 772 || cudaGraphExecDestroy(secondExec) != 773)
     throw new Exception("Retry event synchronization and release");
+if (StreamHost.Seen() != 0) throw new Exception("CANN model released after failed destroy");
 Check(cudaGraphExecDestroy(secondExec));
+StreamHost.Expect(1);
 if (cudaGraphLaunch(firstExec, ordered) != cudaErrorInvalidResourceHandle ||
     cudaGraphExecDestroy(secondExec) != cudaErrorInvalidResourceHandle)
     throw new Exception("Released CANN graph");
@@ -316,13 +322,24 @@ try
         Check(cudaGraphAddMemsetNode(out nint lastNode,explicitGraph,(nint)(&prefix),1UL,ref failNode));
     }
     var paramsGraph = new cudaGraphInstantiateParams { flags = cudaGraphInstantiateFlagUpload, uploadStream = ordered };
+    Check(cudaUserObjectCreate(out nint beforeUpdate,new IntPtr(2),destructor,1U,1U));
+    Check(cudaGraphRetainUserObject(explicitGraph,beforeUpdate,1U,cudaGraphUserObjectMove));
     Check(cudaGraphInstantiateWithParams(out nint failing,explicitGraph,ref paramsGraph));
     Check(cudaGraphExecUpdate(failing,explicitGraph,out var updateInfo));
     if (paramsGraph.result_out != 0 || updateInfo.result != 0) throw new Exception("Explicit graph update");
+    Check(cudaGraphReleaseUserObject(explicitGraph,beforeUpdate));
+    if (cudaGraphLaunch(failing,ordered) != 775) throw new Exception("Lost failed submission");
+    Check(cudaUserObjectCreate(out nint afterUpdate,new IntPtr(4),destructor,1U,1U));
+    Check(cudaGraphRetainUserObject(explicitGraph,afterUpdate,1U,cudaGraphUserObjectMove));
+    Check(cudaGraphExecUpdate(failing,explicitGraph,out updateInfo));
     Check(cudaGraphDestroy(explicitGraph));
-    if (cudaGraphLaunch(failing,ordered) != 775 || cudaGraphExecDestroy(failing) != 774)
-        throw new Exception("Lost failed submission or fence");
+    if (cudaGraphExecDestroy(failing) != 774 || StreamHost.Seen() != 1 ||
+        cudaUserObjectRetain(beforeUpdate) != 0) throw new Exception("Lost prefix fence or old references");
+    Check(cudaUserObjectRelease(beforeUpdate));
+    Check(cudaStreamSynchronize(ordered));
+    StreamHost.Expect(3);
     Check(cudaGraphExecDestroy(failing));
+    StreamHost.Expect(7);
     for (int row=0; row < 2; row++)
         if (Marshal.ReadInt32(dagData,row*8) != 0x12341234 || Marshal.ReadInt32(dagData,row*8+4) != 0x77771234)
             throw new Exception("Graph halfword fill");
@@ -427,6 +444,15 @@ finally
 
 static class StreamHost
 {
+    private static int retired;
+    [UnmanagedCallersOnly]
+    public static void Release(nint data) { Interlocked.Add(ref retired,(int)data.ToInt64()); }
+    public static int Seen() => Interlocked.CompareExchange(ref retired,0,0);
+    public static void Expect(int expected)
+    {
+        for (int i = 0; i < 10000 && Seen() < expected; i++) Thread.Sleep(1);
+        if (Seen() != expected) throw new Exception("CANN user-object lifetime");
+    }
     [UnmanagedCallersOnly]
     public static void Finish(nint data) { Marshal.WriteInt32(data,0,1234); }
 }

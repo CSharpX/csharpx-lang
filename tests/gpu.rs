@@ -987,6 +987,12 @@ fn ascend_ffi_checks_layout_status_codes_and_cleanup_on_failure() {
         Path::new("examples/GpuMatmul"),
         "ascend-a2",
     ));
+    let host_bridge = bindings
+        .lines()
+        .find(|line| line.contains("EntryPoint = \"gpu_invoke_host\""))
+        .and_then(|line| line.split('"').nth(1))
+        .unwrap();
+    let bindings = bindings.replace(host_bridge, library.to_str().unwrap());
     for (file, mut source) in [
         (
             "Cuda.csxx",
@@ -1073,6 +1079,10 @@ fn ascend_ffi_checks_layout_status_codes_and_cleanup_on_failure() {
             fs::read_to_string("runtime/gpu/GraphEvents.csxx").unwrap(),
         ),
         (
+            "GraphUsers.csxx",
+            fs::read_to_string("runtime/gpu/GraphUsers.csxx").unwrap(),
+        ),
+        (
             "DeviceControl.csxx",
             fs::read_to_string("runtime/gpu/DeviceControl.csxx").unwrap(),
         ),
@@ -1101,7 +1111,7 @@ fn ascend_ffi_checks_layout_status_codes_and_cleanup_on_failure() {
             root.join("Probe.csxxproj"),
             format!(
                 r#"<Project Sdk="CSharpX.Sdk"><PropertyGroup>
-                <DefineConstants>{symbols}</DefineConstants>
+                <DefineConstants>{symbols};CSXX_GPU_HOST</DefineConstants>
             </PropertyGroup></Project>"#
             ),
         )
@@ -2796,6 +2806,7 @@ fn mock_cuda_abi(shim: &str, probe: &str, message: &str) {
         "GraphGeneric.csxx",
         "GraphDot.csxx",
         "Attributes.csxx",
+        "GraphUsers.csxx",
         "DeviceControl.csxx",
         "DeviceProperties.csxx",
         "Peers.csxx",
@@ -3739,6 +3750,27 @@ fn trace_launches_reports_cpu_replay_and_return_codes_only_when_requested() {
             .status
             .success()
     );
+}
+
+#[test]
+fn graph_user_references_survive_updates_concurrency_and_failed_snapshots() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    fs::copy(
+        "examples/GpuCapture/Kernels.csxx",
+        root.join("Kernels.csxx"),
+    )
+    .unwrap();
+    fs::copy("tests/gpu/GraphUsers.csxx", root.join("Program.csxx")).unwrap();
+    for backend in ["nvidia", "ascend", "ascend-a2", "ascend-a3"] {
+        success(&mut gpu("check", root, backend));
+    }
+    for profile in [None, Some("--release")] {
+        assert_eq!(
+            success(gpu("run", root, "cpu").args(profile)),
+            "Graph user object lifetimes passed\n"
+        );
+    }
 }
 
 #[test]

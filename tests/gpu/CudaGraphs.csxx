@@ -1,4 +1,5 @@
 using System;
+using System.Runtime.InteropServices;
 using static Cuda;
 nint stream = new IntPtr(4294967300L);
 int mode = cudaStreamCaptureModeRelaxed;
@@ -23,6 +24,12 @@ Check(cudaStreamUpdateCaptureDependencies_v2(stream,deps,edges,count,cudaStreamS
 if (cudaStreamUpdateCaptureDependencies_v2(stream,deps,edges,count) != cudaErrorIllegalState)
     throw new Exception("v2 flags or status");
 Check(cudaStreamEndCapture(stream,out captured));
+Check(cudaUserObjectCreate(out nint obj,stream,Marshal.GetFunctionPointer(Host.Drop),2147483647U,cudaUserObjectNoDestructorSync));
+Check(cudaUserObjectRetain(obj));
+Check(cudaGraphRetainUserObject(graph,obj,1U,cudaGraphUserObjectMove));
+Check(cudaGraphReleaseUserObject(graph,obj));
+Check(cudaUserObjectRelease(obj,2147483647U));
+if (Host.value != stream) throw new Exception("User object callback");
 Check(cudaGraphInstantiate(out nint exec, captured));
 if (exec.ToInt64() != 4294967302L ||
     cudaGraphInstantiateWithFlags(out nint other, graph, id) != 701 ||
@@ -35,3 +42,10 @@ Check(cudaGraphLaunch(exec, stream));
 Check(cudaGraphLaunch(exec));
 if (cudaGraphExecDestroy(exec) != 915) throw new Exception("Destroy");
 Console.WriteLine("CUDA graph ABI passed");
+
+static class Host
+{
+    public static nint value;
+    [UnmanagedCallersOnly]
+    public static void Drop(nint data) { value = data; }
+}

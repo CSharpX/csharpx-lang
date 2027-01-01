@@ -337,6 +337,12 @@ pub(super) fn device(module: &Module, backend: Backend) -> Result<String> {
             }
         }
     }
+    if backend != Backend::Nvidia {
+        // Statically typed host ABI for host nodes and user object cleanup.
+        out.push_str(
+            "extern \"C\" int gpu_invoke_host(void (*fn)(void*), void* data) { fn(data); return 0; }\n",
+        );
+    }
     if !module.blocks.is_empty() {
         out.push_str(include_str!("blocks/guard.hpp"));
         if backend == Backend::AscendA2 {
@@ -470,12 +476,17 @@ pub(super) fn bindings(
 "#,
         );
     }
-    if backend == Backend::Cpu {
+    if backend != Backend::Nvidia {
         writeln!(
             out,
             r#"    [DllImport("{library}", EntryPoint = "gpu_invoke_host")]
-    internal static extern int __csxxInvokeHost(nint fn, nint data);
-    [DllImport("{library}", EntryPoint = "gpu_invoke_callback")]
+    internal static extern int __csxxInvokeHost(nint fn, nint data);"#
+        )?;
+    }
+    if backend == Backend::Cpu {
+        writeln!(
+            out,
+            r#"    [DllImport("{library}", EntryPoint = "gpu_invoke_callback")]
     internal static extern int __csxxInvokeCallback(nint stream, nint fn, nint data);"#
         )?;
     }

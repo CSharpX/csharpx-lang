@@ -186,17 +186,20 @@ internal static unsafe partial class GpuGraphs
         }
     }
 
-    private static void ApplyGraph(GpuGraphStorage* current)
+    private static void ApplyGraph(GpuGraphStorage* current, GpuGraphStorage* candidate)
     {
+        RetireUsers(current,current->Users);
+        current->Users = candidate->Users;
+        candidate->Users = IntPtr.Zero;
         nint cursor = current->Vertices;
         while (cursor != IntPtr.Zero)
         {
             GraphVertex* dst = (GraphVertex*)cursor;
+            GraphVertex* src = (GraphVertex*)dst->Mapped;
             if (dst->Data.ChildStorage != IntPtr.Zero)
-                ApplyGraph((GpuGraphStorage*)dst->Data.ChildStorage);
+                ApplyGraph((GpuGraphStorage*)dst->Data.ChildStorage,(GpuGraphStorage*)src->Data.ChildStorage);
             else
             {
-                GraphVertex* src = (GraphVertex*)dst->Mapped;
                 GraphParams previous = dst->Data;
                 dst->Data = src->Data;
                 dst->Hints = src->Hints;
@@ -222,7 +225,7 @@ internal static unsafe partial class GpuGraphs
         {
             rc = PairGraph(current,candidate,ref info);
             if (rc != 0) return rc;
-            ApplyGraph(current);
+            ApplyGraph(current,candidate);
             return Cuda.cudaSuccess;
         }
         finally

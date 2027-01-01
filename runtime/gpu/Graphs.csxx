@@ -235,6 +235,7 @@ internal struct GpuGraphHandle
     internal nint Next;
     internal nint Handle;
     internal nint Storage;
+    internal nint NativeUsers;
     internal bool Exec;
 }
 
@@ -249,10 +250,14 @@ internal struct GpuGraphStorage
     internal nint Vertices;
     internal nint Tail;
     internal nint Order;
+    internal nint Users;
 #if CSXX_ASCEND
     internal nint Model;
     internal nint Done;
     internal nint LastStream;
+    internal nint DeferredUsers;
+    internal long Submission;
+    internal int Device;
     internal bool Pending;
     internal bool Unfenced;
 #endif
@@ -276,7 +281,6 @@ internal static unsafe partial class GpuGraphs
     {
         while (Interlocked.CompareExchange(ref gate, 1, 0) != 0) {}
     }
-    private static void Exit() => Interlocked.Exchange(ref gate, 0);
 
     private static GpuGraphHandle* Make(nint storage, bool exec)
     {
@@ -357,9 +361,13 @@ internal static unsafe partial class GpuGraphs
                     }
                     else
                     {
-                        body->References++;
-                        item->Storage = source->Storage;
-                        rc = Cuda.cudaSuccess;
+                        rc = CopyUsers(body->Users,out nint retained);
+                        if (rc == 0)
+                        {
+                            body->References++;
+                            item->Storage = source->Storage;
+                            item->NativeUsers = retained;
+                        }
                     }
                     if (rc == Cuda.cudaSuccess)
                     {
@@ -427,6 +435,9 @@ internal static unsafe partial class GpuGraphs
         finally
         {
             Enter();
+#if CSXX_ASCEND
+            if (body->Pending) body->Submission = Interlocked.Increment(ref submissions);
+#endif
             body->Busy = false;
             Exit();
         }
@@ -467,6 +478,15 @@ internal static unsafe partial class GpuGraphs
             }
         }
         Unlink(item);
+        if (!body->Explicit)
+        {
+            if (exec) RetireUsers(body,item->NativeUsers);
+            else
+            {
+                DropUsers(body->Users);
+                body->Users = IntPtr.Zero;
+            }
+        }
         body->References--;
         bool last = body->References == 0;
         if (last)
@@ -500,12 +520,47 @@ internal static unsafe partial class GpuGraphs
         return model;
     }
 
+    private static long submissions;
+    internal static long BeforeSync() => Interlocked.CompareExchange(ref submissions,0L,0L);
+
+    private static void Complete(GpuGraphStorage* body)
+    {
+        body->Pending = false;
+        DropUsers(body->DeferredUsers);
+        body->DeferredUsers = IntPtr.Zero;
+    }
+
+    // A concurrent launch after the synchronization started is not covered
+    // by that wait. Retain its resources for the next fence.
+    internal static int AfterSync(int rc, nint stream, bool deviceWide, long through)
+    {
+        if (rc != 0 || through == 0L) return rc;
+        if (Cuda.cudaGetDevice(out int device) != 0) return rc;
+        Enter();
+        nint cursor = first;
+        while (cursor != IntPtr.Zero)
+        {
+            GpuGraphHandle* h = (GpuGraphHandle*)cursor;
+            GpuGraphStorage* body = (GpuGraphStorage*)h->Storage;
+            if (!body->Busy && body->Pending && body->Submission <= through && body->Device == device &&
+                (deviceWide || body->LastStream == stream)) Complete(body);
+            cursor = h->Next;
+        }
+        Exit();
+        return rc;
+    }
+
     private static int Drain(GpuGraphStorage* body)
     {
         if (!body->Pending) return Cuda.cudaSuccess;
         int rc = body->Unfenced ? Cuda.cudaStreamSynchronize(body->LastStream)
                                 : Cuda.cudaEventSynchronize(body->Done);
-        if (rc == 0) body->Pending = false;
+        if (rc == 0)
+        {
+            Enter();
+            Complete(body);
+            Exit();
+        }
         return rc;
     }
 
@@ -515,6 +570,12 @@ internal static unsafe partial class GpuGraphs
         // race the same CANN model. The event remains valid if the old stream
         // was destroyed after submission.
         int rc;
+        if (body->Submission == 0L)
+        {
+            rc = Cuda.cudaGetDevice(out int device);
+            if (rc != 0) return rc;
+            body->Device = device;
+        }
         if (body->Pending && (stream != body->LastStream || body->Unfenced))
         {
             rc = Drain(body);

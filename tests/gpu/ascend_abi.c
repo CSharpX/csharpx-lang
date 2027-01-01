@@ -17,6 +17,11 @@ static int dag_event, dag_words, dag_bytes, dag_waits;
 static int capturing, graph_live, dispatches, fence, waits, releases;
 #define INSTANCE ((void *)(uintptr_t)0x200000321ULL)
 
+int gpu_invoke_host(void (*fn)(void*), void *data) {
+    fn(data);
+    return 0;
+}
+
 int aclmdlRICaptureThreadExchangeMode(int *mode) {
     assert(*mode == 2);
     *mode = 1;
@@ -410,7 +415,7 @@ int aclrtCreateEventWithFlag(void **e, uint32_t flags) {
 }
 int aclrtDestroyEvent(void *e) {
     if (e == &dag_event) {
-        assert(dag_event == 2 && dag_waits == 2);
+        assert(dag_event == 2 && dag_waits == 1);
         dag_event = 3;
         return 0;
     }

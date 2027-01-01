@@ -244,7 +244,9 @@ public static partial class Cuda
     public static int cudaDeviceSynchronize()
     {
         int rc = GpuGraphs.Conflict(true);
-        return rc != 0 ? rc : GpuPools.Synchronized(aclrtSynchronizeDevice());
+        if (rc != 0) return rc;
+        long through = GpuGraphs.BeforeSync();
+        return GpuPools.Synchronized(GpuGraphs.AfterSync(aclrtSynchronizeDevice(),IntPtr.Zero,true,through));
     }
 
     public static int cudaMalloc(out nint ptr, ulong bytes)
@@ -309,7 +311,9 @@ public static partial class Cuda
     public static int cudaStreamSynchronize(nint stream)
     {
         int rc = GpuGraphs.Invalidate(stream);
-        return rc != 0 ? rc : GpuPools.Synchronized(aclrtSynchronizeStream(stream));
+        if (rc != 0) return rc;
+        long through = GpuGraphs.BeforeSync();
+        return GpuPools.Synchronized(GpuGraphs.AfterSync(aclrtSynchronizeStream(stream),stream,false,through));
     }
     [DllImport("ascendcl")]
     private static extern int aclrtStreamWaitEvent(nint stream, nint evt);

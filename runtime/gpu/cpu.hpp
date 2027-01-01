@@ -11,10 +11,6 @@
 
 // Keep function-pointer calls in the native ABI. A callback can only touch
 // its user data here. Stream validation and graph ordering live in CSharpX.
-extern "C" int gpu_invoke_host(void (*fn)(void*), void* data) {
-    fn(data);
-    return 0;
-}
 extern "C" int gpu_invoke_callback(void* stream, void (*fn)(void*, int, void*), void* data) {
     fn(stream, 0, data);
     return 0;

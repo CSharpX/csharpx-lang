@@ -217,6 +217,7 @@ internal static unsafe partial class GpuGraphs
 
     private static void DropDag(GpuGraphStorage* body)
     {
+        DropUsers(body->Users);
         nint cursor = body->Vertices;
         while (cursor != IntPtr.Zero)
         {
@@ -565,6 +566,9 @@ internal static unsafe partial class GpuGraphs
         bool success = false;
         try
         {
+            int copied = CopyUsers(body->Users,out nint retained);
+            if (copied != 0) return copied;
+            copy->Users = retained;
             nint cursor = body->Vertices;
             while (cursor != IntPtr.Zero)
             {

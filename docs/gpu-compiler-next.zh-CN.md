@@ -1585,3 +1585,31 @@ TorchSharp 包，可以在生成时把入口编号映射到稠密的 `0..N` 下�
 要求 `cargo test --test gpu -- editable_capture graph_replay trace_launches_reports matrix_tile`
 及 `python3 tools/verify_gpu_dispatch.py target/debug/csxx --check docs/gpu-tile-dispatch.zh-CN.md`
 通过。[异常用例](../tests/gpu/CaptureDependencies.csxx) 覆盖借用、分叉、失效、更新和默认流。
+
+## P0.29 让图和回调在编译器里有独立的所有权
+
+[CUDA 用户对象](https://docs.nvidia.com/cuda/archive/12.6.0/cuda-c-programming-guide/index.html#cuda-user-objects)
+可以给工作区、权重或者常量缓冲建立独立寿命。运行时在
+[GraphUsers.csxx](../runtime/gpu/GraphUsers.csxx) 已实现五个入口。编译器生成推理代码时建议这样使用。
+
+1. 显式分配无托管字段的 `Resource`，保存设备号、池标识、地址和字节数。
+   在 `cudaUserObjectCreate` 成功前用普通 `try/finally` 回滚。成功后以
+   `cudaGraphUserObjectMove` 转移一个引用。只有转移成功才清除本地拥有标志。
+   转移失败必须调用 `cudaUserObjectRelease`。克隆与实例化由运行时复制引用。
+2. 禁止生成在析构函数中直接调用 `cudaFree` 的代码。析构函数的入口是
+   `[UnmanagedCallersOnly] static void Retire(nint record)`。只向拥有设备上下文的
+   工作线程写入待回收记录，由该线程完成释放。不能保留栈地址、托管闭包或已退出的
+   `DisposeScope`。用 `Marshal.GetFunctionPointer` 取入口。
+3. 给原生回调加传递式效果检查。沿现有调用图标记 `may_block`、`uses_cuda`、
+   `may_throw`、`reads_managed_state`。遇到未知动态分派时保守诊断，并列出从
+   `Retire` 到危险调用的最短路径。`Interlocked` 和预先分配的无锁通知槽可以放行。
+   这一步仍需编译器实现，当前运行时只拦截已知堆局部委托入口。
+4. 昇腾回放成功或部分提交时保存 `(device,stream,submission)`。同步前先读序号。
+   等待失败不释放，等待成功后只能处理匹配设备和流且序号不超过快照的记录。
+   若 `exec` 正忙就留给下一次完成事件。`cudaGraphExecUpdate` 替换成功后，旧引用
+   保留到上一次提交完成。失败时仅丢弃候选图的引用。
+5. 验收执行 `cargo test --test gpu -- graph_user_references graph_cuda_abi ascend_ffi`。
+   [CANN 模拟测试](../tests/gpu/AscendAbi.csxx) 注入提交部分成功和等待失败，先检查旧引用
+   仍能 retain，再同步回收旧引用，最后销毁执行图回收新引用。
+   [CPU 压力测试](../tests/gpu/GraphUsers.csxx) 也验证 1000 个析构通知。析构异步，
+   不能把 `cudaStreamSynchronize` 返回当作回调已经执行的证明。

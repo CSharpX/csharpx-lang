@@ -6,6 +6,8 @@
 #include <cuda_runtime_api.h>
 #else
 typedef int cudaError_t;
+typedef void *cudaUserObject_t;
+typedef void (*cudaHostFn_t)(void *);
 typedef void *cudaStream_t, *cudaGraph_t, *cudaGraphExec_t, *cudaGraphNode_t;
 typedef struct { unsigned char bytes[8]; } cudaGraphEdgeData;
 enum cudaStreamCaptureMode { cudaStreamCaptureModeGlobal, cudaStreamCaptureModeThreadLocal, cudaStreamCaptureModeRelaxed };
@@ -15,11 +17,38 @@ enum cudaStreamCaptureStatus { cudaStreamCaptureStatusNone, cudaStreamCaptureSta
 #define S ((cudaStream_t)(uintptr_t)0x100000004ULL)
 #define G ((cudaGraph_t)(uintptr_t)0x100000005ULL)
 #define E ((cudaGraphExec_t)(uintptr_t)0x100000006ULL)
+#define U ((cudaUserObject_t)(uintptr_t)0x200000009ULL)
 #define UID 0x8000000000000001ULL
 static int capturing, alive, ready, launches;
 static cudaGraphNode_t nodes[1];
 static cudaGraphEdgeData edges[1];
 
+static cudaHostFn_t cleanup;
+static void *payload;
+cudaError_t cudaUserObjectCreate(cudaUserObject_t *obj, void *ptr, cudaHostFn_t destroy, unsigned count, unsigned flags) {
+    assert(ptr == S && destroy && count == 0x7fffffffU && flags == 1);
+    *obj = U;
+    cleanup = destroy;
+    payload = ptr;
+    return 0;
+}
+cudaError_t cudaUserObjectRetain(cudaUserObject_t obj, unsigned count) {
+    assert(obj == U && count == 1);
+    return 0;
+}
+cudaError_t cudaUserObjectRelease(cudaUserObject_t obj, unsigned count) {
+    assert(obj == U && count == 0x7fffffffU);
+    cleanup(payload);
+    return 0;
+}
+cudaError_t cudaGraphRetainUserObject(cudaGraph_t g, cudaUserObject_t obj, unsigned count, unsigned flags) {
+    assert(g == G && obj == U && count == 1 && flags == 1);
+    return 0;
+}
+cudaError_t cudaGraphReleaseUserObject(cudaGraph_t g, cudaUserObject_t obj, unsigned count) {
+    assert(g == G && obj == U && count == 1);
+    return 0;
+}
 cudaError_t cudaStreamBeginCapture(cudaStream_t s, enum cudaStreamCaptureMode mode) {
     assert(s == S && mode == cudaStreamCaptureModeThreadLocal && !capturing);
     capturing = 1;

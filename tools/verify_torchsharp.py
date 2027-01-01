@@ -3916,6 +3916,37 @@ def division_modes(s):
     s.check("qrBigTrunc","qrBig.div(-13L,RoundingMode.trunc)",a.div(-13,rounding_mode="trunc"))
 
 
+def tensor_powers(s):
+    for i,dtype in enumerate((torch.float32,torch.float64,torch.float16,torch.bfloat16,
+                              torch.int64,torch.int32,torch.int16,torch.int8,torch.uint8)):
+        z = f"tpow{i}"
+        data = [[0,1,-2,3,7,-1],[-1,0,4,-5,-2,3]]
+        exponents = [-2,0,3,5,2,-3]
+        if dtype == torch.uint8:
+            data = [[0,1,2,3,7,255],[1,0,4,5,2,3]]
+            exponents = [2,0,3,5,2,3]
+        x = s.tensor(z+"X",data,False,dtype)
+        y = s.tensor(z+"Y",exponents,False,dtype)
+        s.check(z+"Forward",f"pow(left:{z}X,exponent:{z}Y)",x.pow(y))
+        s.check(z+"Scalar",f"{z}X.pow(3)",x.pow(3))
+        s.check(z+"Real",f"{z}X.pow(0.5)",x.pow(0.5))
+        s.check(z+"In",f"pow_({z}X.clone(),{z}Y)",x.clone().pow_(y))
+        s.check(z+"InScalar",f"{z}X.clone().t().pow_(2)",x.clone().T.pow_(2))
+        s.check(z+"Reverse",f"pow({z}Y,{z}X)",y.pow(x))
+    for i,dtype in enumerate((torch.float32,torch.float64)):
+        z = f"dpow{i}"
+        x = s.tensor(z+"X",[[0.25,3.5,4.25],[1.25,2.75,3.0]],True,dtype)
+        y = s.tensor(z+"Y",[0.25,-2.5,1.75],True,dtype)
+        inputs = {z+"X":x,z+"Y":y}
+        compare_vjp(s,z+"XY",f"{z}X.pow({z}Y)",x.pow(y),inputs)
+        compare_vjp(s,z+"YX",f"{z}Y.abs().pow({z}X)",y.abs().pow(x),inputs)
+        compare_vjp(s,z+"Update",f"{z}X.clone().pow_({z}Y)",x.clone().pow_(y),inputs)
+        compare_vjp(s,z+"C",f"pow_({z}X.clone(),2.125)",x.clone().pow_(2.125),{z+"X":x})
+        a = s.tensor(z+"A",[0,0,0,0,0,-1,-2,2,-0.0],True,dtype)
+        b = s.tensor(z+"B",[0,1,2,.5,-1,0,3,2,-3],True,dtype)
+        compare_vjp(s,z+"Edge",f"pow({z}A,{z}B)",a.pow(b),{z+"A":a,z+"B":b})
+
+
 GROUPS = (
     matmul,
     calculus,
@@ -4018,6 +4049,7 @@ GROUPS = (
     column_reductions,
     arithmetic_updates,
     division_modes,
+    tensor_powers,
 )
 
 

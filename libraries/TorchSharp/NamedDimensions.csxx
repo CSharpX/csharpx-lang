@@ -42,7 +42,7 @@ public static partial class torch
             int b = right.dimensions.Length;
             bool product = op == Op.Matmul;
             if (!product && op != Op.Add && op != Op.Sub && op != Op.Mul && op != Op.Div && !DivRemOp(op) &&
-                op != Op.Maximum && op != Op.Minimum && op != Op.Pow && op != Op.SiluMul && op != Op.Where) return;
+                op != Op.Maximum && op != Op.Minimum && op != Op.Pow && op != Op.TensorPow && op != Op.SiluMul && op != Op.Where) return;
             int outer = product ? rank - (a > 1 ? 1 : 0) - (b > 1 ? 1 : 0) : rank;
             string[] result = new string[rank];
             for (int i = 0; i < outer; i++)

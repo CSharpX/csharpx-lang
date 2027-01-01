@@ -1061,3 +1061,11 @@ fn torchsharp_integer_and_resident_division_rounding_modes() {
         "Division modes passed\n"
     );
 }
+
+#[test]
+fn tensor_exponents_and_in_place_power() {
+    assert_eq!(
+        run(include_str!("gpu/TorchPower.csxx"), true),
+        "Tensor power passed\n"
+    );
+}

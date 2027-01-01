@@ -164,7 +164,7 @@ public static partial class torch
             {
                 Op op = prior.history.Kind;
                 if (op == Op.Exp || op == Op.Sqrt || op == Op.Sigmoid || op == Op.Tanh ||
-                    op == Op.Relu || op == Op.Softmax || op == Op.LogSoftmax)
+                    (op == Op.TensorPow && prior.history.NeedRight) || op == Op.Relu || op == Op.Softmax || op == Op.LogSoftmax)
                     prior.history.OverwrittenSavedValue = true;
             }
             history = result.history;
@@ -180,7 +180,7 @@ public static partial class torch
         private Tensor UpdateArithmetic(Tensor right, Op op, Scalar exact = null)
         {
             ScalarType kind = torch.result_type(this,right);
-            if (kind == ScalarType.Bool && DivRemOp(op)) throw new ArgumentException("Rounding and remainder require a numeric dtype.");
+            if (kind == ScalarType.Bool && (DivRemOp(op) || op == Op.TensorPow)) throw new ArgumentException("Power, rounding and remainder require a numeric dtype.");
             if (op == Op.Div && torch.is_integral(kind)) kind = float32;
             if (op == Op.Sub && (dtype == ScalarType.Bool || right.dtype == ScalarType.Bool))
                 throw new ArgumentException("Subtraction with a bool tensor is not supported.");
@@ -204,9 +204,9 @@ public static partial class torch
                     return AddScaledInPlace(right,op == Op.Add ? scale : -scale);
             }
             Tensor result = Binary(prior,UpdateOperand(prior,right),op,1.0f,exact);
-            // Multiplication and division need the original second operand
+            // Products, quotients and powers need the original second operand
             // for the left adjoint. Addition and subtraction do not.
-            if ((op == Op.Mul || op == Op.Div) && prior.tracking && version == right.version && result.history != null)
+            if ((op == Op.Mul || op == Op.Div || op == Op.TensorPow) && prior.tracking && version == right.version && result.history != null)
                 result.history.OverwrittenSavedValue = true;
             return FinishUpdate(prior,result);
         }

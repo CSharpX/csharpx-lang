@@ -12,8 +12,8 @@ public static partial class torch
         {
             ResolvePlacement(left, right);
 #if CSXX_GPU_HOST
-            if (DivRemOp(op) && torch.is_integral(type) && left.count != 0 && right.count != 0 && Accelerate(left,right))
-                return DeviceIntegerDivRem(left,right,shape,op,type);
+            if ((DivRemOp(op) || op == Op.TensorPow) && torch.is_integral(type) && left.count != 0 && right.count != 0 && Accelerate(left,right))
+                return DeviceIntegerMap(left,right,shape,op,type);
 #endif
             Tensor a = left.Expanded(shape);
             Tensor b = right.Expanded(shape);
@@ -31,6 +31,7 @@ public static partial class torch
                     else if (op == Op.Sub) output.version.Doubles[i] = x - factor * y;
                     else if (op == Op.Mul) output.version.Doubles[i] = x * y;
                     else if (op == Op.SiluMul) output.version.Doubles[i] = x / (1.0 + Math.Exp(-x)) * y;
+                    else if (op == Op.TensorPow) output.version.Doubles[i] = Math.Pow(x,y);
                     else if (DivRemOp(op)) output.version.Doubles[i] = FloatingDivRem(x, y, op);
                     else output.version.Doubles[i] = x / y;
                 }
@@ -47,6 +48,7 @@ public static partial class torch
                     long y = b.ReadInteger(b.Address(i));
                     if (op == Op.Add) output.WriteInteger(i, unchecked(x + multiple * y));
                     else if (op == Op.Sub) output.WriteInteger(i, unchecked(x - multiple * y));
+                    else if (op == Op.TensorPow) output.WriteInteger(i, IntegerPower(IntegerOperand(x,type),IntegerOperand(y,type)));
                     else if (DivRemOp(op)) output.WriteInteger(i, IntegerDivRem(x, y, op, type));
                     else output.WriteInteger(i, unchecked(x * y));
                 }
@@ -86,6 +88,8 @@ public static partial class torch
                 else if (op == Op.Square) y = x * x;
                 else if (op == Op.Sin) y = Math.Sin(x);
                 else if (op == Op.Cos) y = Math.Cos(x);
+                else if (op == Op.Pow && parameter == 0.5) y = Math.Sqrt(x);
+                else if (op == Op.Pow && parameter == -0.5) y = 1.0 / Math.Sqrt(x);
                 else if (op == Op.Pow) y = Math.Pow(x, parameter);
                 else if (op == Op.Abs) y = Math.Abs(x);
                 else y = GaussianValue(op, x);

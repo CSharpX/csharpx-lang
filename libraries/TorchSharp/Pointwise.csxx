@@ -8,7 +8,7 @@ internal enum Op
     Relu, Abs, Exp, Log, Sqrt, Square, Sigmoid, Neg,
     SumSquares, PNorm, CDist, SquaredDistance, DequantLinear, FakeQuant, Frac,
     Erf, Erfc, Erfcx, ErfInv, Ndtr, Ndtri, Gelu, GeluTanh, QuickGelu,
-    Tanh, Pow, Sin, Cos, Silu, SiluMul, Softmax, SafeSoftmax, LogSoftmax, Expand, Activation, HardSigmoidBackward,
+    Tanh, Pow, TensorPow, Sin, Cos, Silu, SiluMul, Softmax, SafeSoftmax, LogSoftmax, Expand, Activation, HardSigmoidBackward,
     Ignored, Where, Bounded, Take, Embedding, EmbeddingBag, BagDerivative, Recurrent,
     Scatter, SliceScatter, Max, Min, AMax, AMin, MaxDim, MinDim, Maximum, Minimum, Prod,
     CumProd, CumSum, ReverseSum, LogCumSumExp, Ranked, Median, Quantile, Route, Variance, Std, IndexCopy, IndexAdd,
@@ -30,8 +30,8 @@ public static partial class torch
     {
         long[] shape = Broadcast(left.shape, right.shape);
         ScalarType type = result_type(left, right);
-        if (type == ScalarType.Bool && DivRemOp(op))
-            throw new ArgumentException("Rounding and remainder require a numeric dtype.");
+        if (type == ScalarType.Bool && (DivRemOp(op) || op == Op.TensorPow))
+            throw new ArgumentException("Power, rounding and remainder require a numeric dtype.");
         if (exact != null) alpha = (float)ArithmeticScale(type,exact);
         if (op == Op.Sub && (left.dtype == ScalarType.Bool || right.dtype == ScalarType.Bool))
             throw new ArgumentException("Subtraction with a bool tensor is not supported.");
@@ -46,7 +46,7 @@ public static partial class torch
         if (result.numel() > 0 && Tensor.Accelerate(left, right))
         {
             int width = 0;
-            if (op == Op.Add || op == Op.Sub || op == Op.Mul || op == Op.Div || DivRemOp(op))
+            if (op == Op.Add || op == Op.Sub || op == Op.Mul || op == Op.Div || op == Op.TensorPow || DivRemOp(op))
             {
                 if (left.numel() == result.numel()) width = right.SharedRowWidth(shape,result.numel());
                 else if (right.numel() == result.numel()) width = left.SharedRowWidth(shape,result.numel());
@@ -75,6 +75,7 @@ public static partial class torch
             else if (op == Op.Sub) output[i] = x - alpha * y;
             else if (op == Op.Mul) output[i] = x * y;
             else if (op == Op.SiluMul) output[i] = x / (1.0f + MathF.Exp(-x)) * y;
+            else if (op == Op.TensorPow) output[i] = MathF.Pow(x,y);
             else if (DivRemOp(op)) output[i] = FloatingDivRem(x, y, op);
             else output[i] = x / y;
         }
@@ -94,10 +95,10 @@ public static partial class torch
 #if CSXX_GPU_HOST
         if (Tensor.Accelerate(input) && (op == Op.Neg || op == Op.Abs || op == Op.Exp || op == Op.Log || op == Op.Sqrt ||
             op == Op.Square || op == Op.Sigmoid || op == Op.Silu || op == Op.Relu ||
-            op == Op.Tanh || op == Op.Cos || op == Op.Sin || (op >= Op.Erf && op <= Op.QuickGelu)))
+            op == Op.Tanh || op == Op.Pow || op == Op.Cos || op == Op.Sin || (op >= Op.Erf && op <= Op.QuickGelu)))
         {
-            TorchDevice.Run(op, input, null, result);
-            return Tensor.Track(result, op, input);
+            TorchDevice.Run(op, input, null, result, parameter);
+            return Tensor.Track(result, op, input, null, parameter);
         }
 #endif
         float[] data = input.values;
@@ -116,7 +117,12 @@ public static partial class torch
             else if (op == Op.Square) output[i] = x * x;
             else if (op == Op.Sin) output[i] = MathF.Sin(x);
             else if (op == Op.Cos) output[i] = MathF.Cos(x);
-            else if (op == Op.Pow) output[i] = MathF.Pow(x, parameter);
+            else if (op == Op.Pow)
+            {
+                if (parameter == 0.5f) output[i] = MathF.Sqrt(x);
+                else if (parameter == -0.5f) output[i] = 1.0f / MathF.Sqrt(x);
+                else output[i] = MathF.Pow(x, parameter);
+            }
             else if (op == Op.Abs) output[i] = MathF.Abs(x);
             else output[i] = (float)GaussianValue(op, x);
         }

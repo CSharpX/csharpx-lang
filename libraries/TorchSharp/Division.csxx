@@ -146,7 +146,7 @@ public static partial class torch
             return operand.Expanded(shape);
         }
 
-        private static Tensor DeviceIntegerDivRem(Tensor left, Tensor right, long[] shape, Op op, ScalarType type)
+        private static Tensor DeviceIntegerMap(Tensor left, Tensor right, long[] shape, Op op, ScalarType type)
         {
             bool own = !DisposeScope.Active;
             DisposeScope scope = own ? torch.NewDisposeScope() : null;
@@ -156,7 +156,7 @@ public static partial class torch
                 int n = result.count;
                 Tensor a = left.IntegerOperandView(type,shape,n);
                 Tensor b = object.ReferenceEquals(left,right) ? a : right.IntegerOperandView(type,shape,n);
-                int mode = DivRemMode(op);
+                int mode = op == Op.TensorPow ? 5 : DivRemMode(op);
                 // Pass a validated, nonresident scalar by value. A signed
                 // Int64 quotient by -1 still needs an overflow check.
                 long divisor = 0L;
@@ -165,9 +165,9 @@ public static partial class torch
                 {
                     b.EnsureHost(false);
                     divisor = b.ReadInteger(b.origin);
-                    if (divisor == 0L) throw new DivideByZeroException("Integer tensor division by zero.");
+                    if (mode != 5 && divisor == 0L) throw new DivideByZeroException("Integer tensor division by zero.");
                 }
-                bool validate = !immediate || (mode <= 2 && type == torch.int64 && divisor == -1L);
+                bool validate = mode != 5 && (!immediate || (mode <= 2 && type == torch.int64 && divisor == -1L));
                 nint x = DisposeScope.Input(a,0);
                 nint y = immediate ? IntPtr.Zero : object.ReferenceEquals(a,b) ? x : DisposeScope.Input(b,1);
                 nint error = validate ? DisposeScope.Workspace(2,4UL) : IntPtr.Zero;
@@ -177,12 +177,12 @@ public static partial class torch
                 nint stream = DisposeScope.BeginDispatch();
                 if (validate) Cuda.Check(Cuda.cudaMemsetAsync(error,0,4UL,stream));
                 int rc;
-                if (type == torch.int64) rc = Kernels.DivRemLong(blocks,256,x,y,dst,error,divisor,mode,a.count,ny,n,stream);
-                else if (type == torch.int32) rc = Kernels.DivRemInt(blocks,256,x,y,dst,error,divisor,mode,a.count,ny,n,stream);
-                else if (type == torch.int16) rc = Kernels.DivRemShort(blocks,256,x,y,dst,error,divisor,mode,a.count,ny,n,stream);
-                else if (type == torch.int8) rc = Kernels.DivRemSigned(blocks,256,x,y,dst,error,divisor,mode,a.count,ny,n,stream);
-                else if (type == torch.uint8) rc = Kernels.DivRemByte(blocks,256,x,y,dst,error,divisor,mode,a.count,ny,n,stream);
-                else throw new ArgumentException("Unsupported integer division dtype.");
+                if (type == torch.int64) rc = Kernels.IntegerMapLong(blocks,256,x,y,dst,error,divisor,mode,a.count,ny,n,stream);
+                else if (type == torch.int32) rc = Kernels.IntegerMapInt(blocks,256,x,y,dst,error,divisor,mode,a.count,ny,n,stream);
+                else if (type == torch.int16) rc = Kernels.IntegerMapShort(blocks,256,x,y,dst,error,divisor,mode,a.count,ny,n,stream);
+                else if (type == torch.int8) rc = Kernels.IntegerMapSigned(blocks,256,x,y,dst,error,divisor,mode,a.count,ny,n,stream);
+                else if (type == torch.uint8) rc = Kernels.IntegerMapByte(blocks,256,x,y,dst,error,divisor,mode,a.count,ny,n,stream);
+                else throw new ArgumentException("Unsupported integer arithmetic dtype.");
                 Cuda.Check(rc);
                 result.AttachDevice(dst,owner);
                 int problem = validate ? DisposeScope.ReadStatus(error) : 0;

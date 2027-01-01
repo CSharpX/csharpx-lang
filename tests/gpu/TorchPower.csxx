@@ -1,0 +1,67 @@
+using System;
+using TorchSharp;
+using static TorchSharp.torch;
+
+using var scope = NewDisposeScope();
+Device target = CPU;
+#if CSXX_GPU_HOST
+target = CUDA;
+#endif
+var x = tensor(new float[] { 2,4,9,3,16,25 },new long[]{2,3},device:target);
+var y = tensor(new float[] { 3,0.5f,0 },device:target);
+Scalar root = 0.5;
+var alias = x.detach();
+#if CSXX_GPU_HOST
+long calls = scope.Dispatches;
+long reads = scope.Downloads;
+#endif
+var a = pow(left:x,exponent:y);
+var b = pow(left:x,exponent:root);
+var c = y.pow(exponent:x);
+var result = pow_(left:x,exponent:y);
+#if CSXX_GPU_HOST
+if (scope.Dispatches != calls+4 || scope.Downloads != reads || !result.is_device_resident ||
+    !a.is_device_resident || !b.is_device_resident || !c.is_device_resident)
+    throw new Exception("Expected four resident power kernels");
+#endif
+if (!object.ReferenceEquals(result,x) || alias.ReadCpuSingle(0) != 8 || a.ReadCpuSingle(3) != 27 ||
+    b.ReadCpuSingle(2) != 3 || c.ReadCpuSingle(3) != 27 || alias.ReadCpuSingle(4) != 4)
+    throw new Exception("Power or broadcast operand order");
+
+var wide = tensor(new long[] {9007199254740993L,-1L,2L,0L},device:target);
+var powers = tensor(new long[] {2,long.MinValue,-1,0},device:target);
+#if CSXX_GPU_HOST
+long syncs = scope.StreamSynchronizations;
+reads = scope.Downloads;
+#endif
+var integral = wide.pow(powers);
+var square = wide.pow(2);
+#if CSXX_GPU_HOST
+if (!integral.is_device_resident || !square.is_device_resident ||
+    syncs != scope.StreamSynchronizations || reads != scope.Downloads)
+    throw new Exception("Integer powers must not read back an error word");
+#endif
+if (square.dtype != int64 || square.ReadCpuInt64(0) != 18014398509481985L ||
+    integral.ReadCpuInt64(0) != 18014398509481985L || integral.ReadCpuInt64(1) != 1 ||
+    integral.ReadCpuInt64(2) != 0 || integral.ReadCpuInt64(3) != 1)
+    throw new Exception("Wide or negative powers");
+var flags = tensor(new bool[]{true,false});
+if (!flags.pow(false).ReadCpuBool(1) || flags.pow(true).ReadCpuBool(1))
+    throw new Exception("Scalar bool exponent");
+
+var l = tensor(new float[] {0,2,3,0,4,5},new long[]{2,3},device:target,requires_grad:true);
+var r = tensor(new float[] {0,2,1},device:target,requires_grad:true);
+var w = l.clone().pow_(r);
+w.sum().backward();
+if (l.grad.ReadCpuSingle(0) != 0 || l.grad.ReadCpuSingle(4) != 8 || r.grad.ReadCpuSingle(0) != 0 ||
+    MathF.Abs(r.grad.ReadCpuSingle(1) - 36.0f*MathF.Log(2.0f)) > 0.0001f)
+    throw new Exception("Saved power and exponent derivative");
+int errors = 0;
+try { wide.pow_(-1); } catch (ArgumentException) { errors++; }
+try { wide.pow_(0.5); } catch (ArgumentException) { errors++; }
+try { tensor(new byte[] {2}).pow(256); } catch (OverflowException) { errors++; }
+try { flags.pow(flags); } catch (ArgumentException) { errors++; }
+try { l.pow_(2); } catch (InvalidOperationException) { errors++; }
+try { var q = r.mul(2); q.pow_(q).sum().backward(); } catch (InvalidOperationException) { errors++; }
+if (errors != 6 || wide.ReadCpuInt64(0) != 9007199254740993L) throw new Exception("Invalid power changed its input");
+Console.WriteLine("Tensor power passed");

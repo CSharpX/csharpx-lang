@@ -783,6 +783,17 @@ weights in 24 steps. It checks both parameters and the mean square error.
   A checked host scalar normally avoids both. Zero divisors and an
   unrepresentable Int64 quotient raise exceptions before changing the
   destination. Mixed storage casts may stage data on the host.
+- [Powers](../libraries/TorchSharp/Power.csxx) implement scalar and tensor
+  exponents in `pow` and `pow_`. Negative integral scalars on integral
+  bases raise an error. Negative entries in an integral tensor use the
+  integer result for each base, including parity at -1. Products keep
+  their low bits without a floating point conversion. FP32 supports a
+  scalar kernel argument, either row broadcast direction and dense pairs.
+  Scalar ±0.5 uses the square root or reciprocal square root. Tensor
+  exponents have independent broadcast-reduced gradients. An exponent
+  requiring a gradient also needs the saved output during backward.
+  See [power edge cases](../tests/gpu/TorchPower.csxx) and
+  `tools/verify_torchsharp.py --group tensor_powers`.
 - [Gradient recording](../libraries/TorchSharp/GradMode.csxx) is local to
   a physical thread. Use `using (no_grad()) { parameter.copy_(value); }`,
   `enable_grad()`, `set_grad_enabled(mode)` and `is_grad_enabled()`.

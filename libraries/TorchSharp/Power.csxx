@@ -1,0 +1,65 @@
+using System;
+
+namespace TorchSharp;
+
+public static partial class torch
+{
+    public static Tensor pow(Tensor left, Tensor exponent) => left.pow(exponent);
+    public static Tensor pow(Tensor left, Scalar exponent) => left.pow(exponent);
+    public static Tensor pow(Tensor left, long exponent) => left.pow(exponent);
+    public static Tensor pow_(Tensor left, Tensor exponent) => left.pow_(exponent);
+    public static Tensor pow_(Tensor left, Scalar exponent) => left.pow_(exponent);
+
+    // Tensor exponents permit negative integers. Never negate the exponent
+    // or pass a wide product through a floating point accumulator.
+    private static long IntegerPower(long x, long y)
+    {
+        if (y < 0L)
+        {
+            if (x == 1L) return 1L;
+            if (x == -1L) return (y & 1L) == 0L ? 1L : -1L;
+            return 0L;
+        }
+        long product = 1L;
+        while (y != 0L)
+        {
+            if ((y & 1L) != 0L) product = unchecked(product * x);
+            y = y >> 1;
+            if (y != 0L) x = unchecked(x * x);
+        }
+        return product;
+    }
+
+    public partial class Tensor
+    {
+        public Tensor pow(Tensor exponent) => Binary(this,exponent,Op.TensorPow,1.0f);
+        public Tensor pow_(Tensor exponent) => UpdateArithmetic(exponent,Op.TensorPow);
+        public Tensor pow(long exponent) => pow(exponent.ToScalar());
+
+        private Tensor ScalarPower(Scalar exponent, bool update)
+        {
+            if (exponent == null) throw new ArgumentNullException("exponent");
+            if (is_integral() && torch.is_integral(exponent.Type))
+            {
+                long index = exponent.ToInt64();
+                if (index < 0L) throw new ArgumentException("An integral base cannot have a negative integer scalar exponent.");
+                if (dtype == ScalarType.Bool && exponent.Type == ScalarType.Bool)
+                {
+                    if (update) return index == 0L ? fill_(true) : this;
+                    return index == 0L ? torch.ones_like(this) : clone();
+                }
+                if (IntegerOperand(index,dtype) != index)
+                    throw new OverflowException("The scalar exponent does not fit the base dtype.");
+                Tensor power = ArithmeticScalar(exponent);
+                return update ? pow_(power) : pow(power);
+            }
+            double scalar = exponent.RealNumber();
+            if (!update) return torch.pow(this,scalar);
+            Tensor prior = StartUpdate(this,is_floating_point() ? dtype : float32);
+            return FinishUpdate(prior,torch.pow(prior,scalar));
+        }
+
+        public Tensor pow(Scalar exponent) => ScalarPower(exponent,false);
+        public Tensor pow_(Scalar exponent) => ScalarPower(exponent,true);
+    }
+}

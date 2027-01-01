@@ -2246,3 +2246,28 @@ store ptr null, ptr %slot7
 - 用 C# 14 对照 List、向量、HashSet、Queue 和 Stack，前缀函数只能执行一次。
   Debug、Release 和强制 GC 下核对结果。`functional`、`inference`、
   `linq_collections` 和 `linq_values` 合计 42 条通过。
+
+## P0.40 给优化器传命名元组列表时，先还原泛型再做重载决议
+
+`new List<(string name, Parameter parameter)> { ("weight", p) }` 常出现在
+`optim.Adam(named_parameters: ...)` 调用点。省略空构造参数列表时，
+CST 可能给出两层二元比较，内层左边是 `new List`，右边是含
+`declaration_expression` 的 `tuple_expression`，外层右边从 `{` 开始。
+若按比较表达式继续建 AST，后面的 `named[0].parameter` 就无法恢复。
+
+1. 在 [parser.rs](../src/parser.rs) 的 `Reader::validate` 匹配上述完整结构。
+   创建表达式不能已有实参或初始化器。只收集声明表达式里有标识符的元素，
+   以**类型起始字节**为键保存名字的字节区间和 `ident` 解码后的文字。
+2. 只在解析副本里把名字的每个字节覆盖为空格，和现有的泛型调用、括号歧义
+   一起重解析。原始源码及偏移不变。`validate_tuple_names` 校验每个起点
+   仍对应无名 `tuple_element`，`ty` 还原名字再跑原有重复名检查。
+   不要把元组名放进类型身份比较或泛型实例缓存，运行时仍按位置存取。
+3. 同一段优化器调用还暴露了 `bool required = false; required = true;`
+   的歧义。只有 CST 含错误时才检查 `required` 关键字 token 后的赋值或自增减，
+   修改副本里的一个字节重解析。单词识别和报错位置始终读原文。
+   正常的 `public required int Id { get; init; }` 继续检查必填成员。
+4. [对照 C# 14 的最小输入](../tests/compatibility/match/tuple_initializers.csxx)
+   包含限定名称、`@event`、中文、注释、只命名一项、直接索引初始化结果。
+   [负例](../tests/objects.rs) 要求重复名、错字段、未声明变量、缺必填项分别报
+   `CSXX1003`、`CSXX2010`、`CSXX2005`、`CSXX2017`。
+   两种优化级别结果一致。若后续升级 C# 语法树库，保留这些回归用例并检查能否删掉恢复分支。

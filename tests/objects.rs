@@ -944,6 +944,29 @@ fn stackalloc_pointers_preserve_element_strides_and_generic_substitution() {
 }
 
 #[test]
+fn tuple_names_survive_constructor_free_collection_initializers() {
+    run_both(
+        include_str!("compatibility/match/tuple_initializers.csxx"),
+        "first41\nlast42\nvalue\npair17\n6\n7\n",
+    );
+    reject(&[
+        (
+            "using System.Collections.Generic;var x=new List<(int a,int a)>{(1,2)};",
+            "CSXX1003",
+        ),
+        (
+            "using System.Collections.Generic;var x=new List<(int a,int b)>{(1,2)}; System.Console.WriteLine(x[0].c);",
+            "CSXX2010",
+        ),
+        ("required = 1;", "CSXX2005"),
+        (
+            "var x = new Data();class Data {public required int Id { get; init; }}",
+            "CSXX2017",
+        ),
+    ]);
+}
+
+#[test]
 fn tuple_names_follow_static_type_and_storage_is_positional() {
     run_both(
         include_str!("compatibility/match/named_tuples.csxx"),

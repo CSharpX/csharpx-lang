@@ -65,6 +65,7 @@ pub(super) fn parse_uncached_with_defines(
         pointer_updates: HashMap::new(),
         pointer_targets: HashMap::new(),
         call_types: HashMap::new(),
+        tuple_names: HashMap::new(),
     };
     let mut input = Cow::Borrowed(source.as_bytes());
     preproc::preprocess(path, source, &mut input, defines)?;
@@ -75,22 +76,29 @@ pub(super) fn parse_uncached_with_defines(
             .parse(input.as_ref(), None)
             .ok_or_else(|| anyhow!("{}:1:1: error CSXX1001: C# parsing failed", path.display()))?;
         let root = tree.root_node();
-        if reader.recover_pointer_updates(root, &mut input)
+        if recover_required(root, &mut input)
+            || reader.recover_pointer_updates(root, &mut input)
             || reader.recover_pointer_targets(root, &mut input)
         {
             continue;
         }
-        let known = reader.grouped.len() + reader.call_types.len();
+        let known = reader.grouped.len() + reader.call_types.len() + reader.tuple_names.len();
         reader.validate(root, 0)?;
         reader.validate_pointer_updates(root)?;
         reader.validate_pointer_targets(root)?;
         // Reparse the whole expression for precedence. (x)*(y)+1 can expose
         // another ambiguity on the second pass. Other casts reach the checker.
-        if reader.grouped.len() + reader.call_types.len() == known || reparses == 2 {
+        if reader.grouped.len() + reader.call_types.len() + reader.tuple_names.len() == known
+            || reparses == 2
+        {
+            reader.validate_tuple_names(root)?;
             return reader.units(root);
         }
         for range in reader.grouped.keys() {
             input.to_mut()[range.clone()].fill(b'0');
+        }
+        for (range, _) in reader.tuple_names.values() {
+            input.to_mut()[range.clone()].fill(b' ');
         }
         for (range, _) in reader.call_types.values() {
             for byte in &mut input.to_mut()[range.clone()] {
@@ -112,6 +120,8 @@ struct Reader<'a> {
     pointer_targets: HashMap<Range<usize>, bool>,
     // End of the method identifier -> ambiguous <T> span and recovered type.
     call_types: HashMap<usize, (Range<usize>, Type)>,
+    // Type start -> original label span and name in a tuple type argument.
+    tuple_names: HashMap<usize, (Range<usize>, String)>,
 }
 
 // Keep punctuation for constructs where named children alone are ambiguous
@@ -120,6 +130,48 @@ fn parts(node: Node) -> Vec<Node> {
     node.children(&mut node.walk())
         .filter(|n| n.kind() != "comment")
         .collect()
+}
+
+fn tokens<'t>(node: Node<'t>, out: &mut Vec<Node<'t>>, depth: u32) {
+    if depth > 128 || node.is_missing() || node.kind() == "comment" {
+        return;
+    }
+    if node.child_count() == 0 {
+        out.push(node);
+        return;
+    }
+    for child in node.children(&mut node.walk()) {
+        tokens(child, out, depth + 1);
+    }
+}
+
+// The grammar can consume an assignment to a local called 'required' as
+// a member modifier inside a block. Change the first byte in the parsing
+// copy only. All identifiers and diagnostics still read the original text.
+fn recover_required(root: Node, input: &mut Cow<[u8]>) -> bool {
+    if !root.has_error() || !input.windows(8).any(|w| w == b"required") {
+        return false;
+    }
+    let mut leaves = Vec::new();
+    tokens(root, &mut leaves, 0);
+    let mut changed = false;
+    for pair in leaves.windows(2) {
+        let word = pair[0];
+        if word.kind() != "required" || &input[word.byte_range()] != b"required" {
+            continue;
+        }
+        let tail = &input[pair[1].start_byte()..];
+        if [
+            "=", "++", "--", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "<<=", ">>=", "??=",
+        ]
+        .iter()
+        .any(|op| tail.starts_with(op.as_bytes()))
+        {
+            input.to_mut()[word.start_byte()] = b'_';
+            changed = true;
+        }
+    }
+    changed
 }
 
 fn named(node: Node) -> impl Iterator<Item = Node> {
@@ -209,6 +261,38 @@ impl<'a> Reader<'a> {
         for child in node.children(&mut node.walk()) {
             self.validate(child, depth + 1)?;
         }
+        // new List<(A key, B value)> { ... } can be parsed as
+        // ((new List) < (A key, B value)) > { ... }. Mask only names in
+        // declaration expressions. Reparse the initializer and any postfixes
+        // normally, then restore names on the matching tuple elements.
+        if node.kind() == "binary_expression"
+            && node
+                .child_by_field_name("operator")
+                .is_some_and(|n| n.kind() == ">")
+            && self.text(self.field(node, "right")?).starts_with('{')
+            && let left = self.field(node, "left")?
+            && left.kind() == "binary_expression"
+            && left
+                .child_by_field_name("operator")
+                .is_some_and(|n| n.kind() == "<")
+            && let creation = self.field(left, "left")?
+            && creation.kind() == "object_creation_expression"
+            && !named(creation)
+                .any(|n| matches!(n.kind(), "argument_list" | "initializer_expression"))
+            && let tuple = self.field(left, "right")?
+            && tuple.kind() == "tuple_expression"
+        {
+            for arg in named(tuple) {
+                if let [decl] = parts(arg).as_slice()
+                    && decl.kind() == "declaration_expression"
+                    && let Some(label) = decl.child_by_field_name("name")
+                    && label.kind() == "identifier"
+                {
+                    self.tuple_names
+                        .insert(decl.start_byte(), (label.byte_range(), self.ident(label)?));
+                }
+            }
+        }
         // C# generic disambiguation: when a valid type argument list is
         // followed by '(', the invocation wins. In particular the grammar
         // can parse (float)x.Read<Half>(i) as two comparisons. Mask only
@@ -283,6 +367,26 @@ impl<'a> Reader<'a> {
         Ok(text.strip_prefix('@').unwrap_or(text).to_owned())
     }
 
+    fn validate_tuple_names(&self, root: Node) -> Result<()> {
+        for &start in self.tuple_names.keys() {
+            let mut current = root.descendant_for_byte_range(start, start + 1);
+            while let Some(n) = current {
+                if n.kind() == "tuple_element" || n.start_byte() != start {
+                    break;
+                }
+                current = n.parent();
+            }
+            ensure!(
+                current.is_some_and(|n| n.kind() == "tuple_element"
+                    && n.start_byte() == start
+                    && n.child_by_field_name("name").is_none()),
+                "{}: error CSXX1001: expected a named tuple type argument",
+                self.loc(current.unwrap_or(root))
+            );
+        }
+        Ok(())
+    }
+
     fn ty(&self, node: Node, allow_void: bool) -> Result<Type> {
         if node.kind() == "tuple_type" {
             let mut fields = Vec::new();
@@ -293,7 +397,12 @@ impl<'a> Reader<'a> {
                     element
                         .child_by_field_name("name")
                         .map(|n| self.ident(n))
-                        .transpose()?,
+                        .transpose()?
+                        .or_else(|| {
+                            self.tuple_names
+                                .get(&element.start_byte())
+                                .map(|(_, s)| s.clone())
+                        }),
                     true,
                 ));
             }

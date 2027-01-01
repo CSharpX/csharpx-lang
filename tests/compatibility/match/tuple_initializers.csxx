@@ -1,0 +1,27 @@
+using System;
+using System.Collections.Generic;
+
+var named = new List<(string name, int parameter)> { ("first", 41), ("next", 3) };
+var reversed = new System.Collections.Generic.List<(int parameter,string name)> { (42,"last") };
+Console.WriteLine(named[0].name + named[0].parameter);
+Console.WriteLine(reversed[0].name + reversed[0].parameter);
+Console.WriteLine(new List<(int, string text)> { (3,"value") }[0].text);
+var qualified = new List<(string @event, int /* comment */ 数字)> { ("pair", 17) };
+Console.WriteLine(qualified[0].@event + qualified[0].数字);
+bool required = false;
+required = true;
+if (required) {
+    var model = new Model { Id = 6 };
+    Console.WriteLine(model.Id);
+}
+Counter.Count();
+
+class Model { public required int Id { get; init; } }
+static class Counter {
+    public static void Count() {
+        int required = 2;
+        required += 4;
+        required++;
+        Console.WriteLine(required);
+    }
+}

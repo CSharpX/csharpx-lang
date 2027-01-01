@@ -45,7 +45,7 @@ static class Probe {
         Console.WriteLine(prefix + items.Sum());
     }
 }"#,
-        &["=9","=6","=13","=8","=9","once","!13","+49"],
+        &["=9", "=6", "=13", "=8", "=9", "once", "!13", "+49"],
     );
 }
 

@@ -9,19 +9,6 @@ pub(super) struct Update {
     increment: bool,
 }
 
-fn tokens<'t>(node: Node<'t>, out: &mut Vec<Node<'t>>, depth: u32) {
-    if depth > 128 || node.is_missing() || node.kind() == "comment" {
-        return;
-    }
-    if node.child_count() == 0 {
-        out.push(node);
-        return;
-    }
-    for child in node.children(&mut node.walk()) {
-        tokens(child, out, depth + 1);
-    }
-}
-
 impl Reader<'_> {
     // The grammar groups *Get(p) as (*Get)(p) and disallows invocation
     // on the left of '='. Replace only the two delimiters with brackets,

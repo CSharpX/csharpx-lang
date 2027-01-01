@@ -7333,6 +7333,7 @@ fn prefix_and_wide_reductions_run_generated_dma_in_reversed_core_order() {
         "Kernels.Ieee.Shared.csxx",
         "Kernels.WideReduction.csxx",
         "Kernels.Search.Shared.csxx",
+        "Kernels.Bounds.csxx",
     ] {
         fs::copy(
             Path::new("libraries/TorchSharp").join(part),
@@ -7361,6 +7362,7 @@ fn prefix_and_wide_reductions_run_generated_dma_in_reversed_core_order() {
             "ReduceI32",
             "ReduceI64",
             "ReduceF64",
+            "BoundsWords",
         ] {
             assert_eq!(
                 plan["dispatch"][entry], "ascend-block-dma",
@@ -7600,14 +7602,14 @@ fn block_atomic_runs_generated_histograms_and_launch_guards() {
     for backend in ["ascend-a2", "ascend-a3"] {
         let plan: serde_json::Value =
             serde_json::from_str(&success(&mut gpu("plan", &path, backend))).unwrap();
-        for (name, targets) in [("HistogramF32", vec![3]), ("BinCount", vec![3, 4])] {
+        for (name, targets, reads) in [("HistogramF32", vec![3], 3), ("BinCount", vec![5, 6], 5)] {
             let effects = &plan["launch_abi"][name]["effects"];
             assert_eq!(effects["atomics"], serde_json::json!(targets));
             assert_eq!(effects["writes"], effects["atomics"]);
             assert_eq!(effects["atomic_dma_bytes"], 32);
             assert_eq!(plan["dispatch"][name], "ascend-atomic-dma");
             let spans = &plan["block_plans"][name];
-            assert_eq!(spans["staging_bytes"], 3 * 4096);
+            assert_eq!(spans["staging_bytes"], reads * 4096);
             for i in targets {
                 assert_eq!(spans["spans"][i.to_string()]["access"], "atomic");
                 assert_eq!(spans["spans"][i.to_string()]["bytes"], 0);

@@ -53,6 +53,26 @@ var clipped=histogram(sample,HistogramBinSelector.Sqrt,(-2.0,2.0),true);
 if (clipped.hist.dtype!=float32 || clipped.hist.size(0)!=3 ||
     Math.Abs(clipped.hist.ReadCpuSingle(1)-0.30f)>0.00001f)
     throw new Exception("Clipped selector density");
+// Three reduction passes including a non-contiguous gather. The final
+// index is 66666. Using the storage maximum would incorrectly give 66668.
+var streamIds=arange(66668,dtype:int64,device:d).slice(0,0,66668,2);
+var samples=arange(66667,dtype:float32,device:d);
+var shortIds=tensor(new short[]{1,0,2,1,3,0,1,3,0,2},device:d).clone();
+#if CSXX_GPU_HOST
+long before=scope.DownloadBytes;
+#endif
+var sparseCounts=bincount(streamIds);
+var narrowCounts=bincount(shortIds);
+var measured=histogram(samples,3);
+#if CSXX_GPU_HOST
+if (scope.DownloadBytes-before!=48 || !sparseCounts.is_device_resident ||
+    !measured.hist.is_device_resident || !narrowCounts.is_device_resident)
+    throw new Exception("Expected one 16-byte bounds read per result");
+#endif
+if (sparseCounts.size(0)!=66667 || sparseCounts.ReadCpuInt64(66666)!=1 ||
+    sparseCounts.ReadCpuInt64(1)!=0 || narrowCounts.size(0)!=4 ||
+    narrowCounts.ReadCpuInt64(0)!=3 || measured.bin_edges.ReadCpuSingle(3)!=66666 ||
+    measured.hist.ReadCpuSingle(2)!=22223) throw new Exception("Partial bounds or gather");
 var tracked=weights.requires_grad_();
 var active=histogram(x,boundaries,tracked);
 if (!active.hist.requires_grad || !active.bin_edges.requires_grad || histc(tracked).requires_grad)
@@ -68,5 +88,8 @@ try { histc(ids); } catch (ArgumentException) { errors++; }
 try { bincount(sample); } catch (ArgumentException) { errors++; }
 try { bincount(ids,ids.reshape(3,3)); } catch (ArgumentException) { errors++; }
 try { bincount(tensor(new long[]{long.MaxValue},device:d)); } catch (OverflowException) { errors++; }
-if (errors!=10) throw new Exception("Invalid histogram or missing derivative was accepted");
+try { bincount(tensor(new long[]{0,1,9007199254740993L},device:d).clone()); } catch (OverflowException) { errors++; }
+try { bincount(tensor(new long[]{1,2,long.MinValue},device:d).clone()); } catch (ArgumentException) { errors++; }
+try { histc(x.clone()); } catch (ArgumentException) { errors++; }
+if (errors!=13) throw new Exception("Invalid histogram or missing derivative was accepted");
 Console.WriteLine("Torch histograms passed");

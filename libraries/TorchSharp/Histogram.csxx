@@ -75,17 +75,31 @@ public static partial class torch
                 throw new ArgumentException("Expected one weight per input element.");
             // The output extent is data dependent. Retain the full signed
             // integer through the bounds check, including for strided views.
-            EnsureHost(false);
-            int size = (int)minlength;
-            for (int i = 0; i < count; i++)
-            {
-                long index = ReadInteger(Address(i));
-                if (index < 0) throw new ArgumentException("bincount indices must be nonnegative.");
-                if (index >= int.MaxValue) throw new OverflowException("bincount output exceeds Int32 storage.");
-                if (index >= size) size = (int)index+1;
-            }
-
             ScalarType type = weights is null ? int64 : weights.dtype == float32 ? float32 : float64;
+            long maxIndex = minlength-1;
+#if CSXX_GPU_HOST
+            if (placement >= 0 && type != float64 && NeedsDeviceBounds)
+            {
+                var limits = DeviceBounds();
+                int format = OrderFormat();
+                if (BoundIndex(limits.low,format) < 0)
+                    throw new ArgumentException("bincount indices must be nonnegative.");
+                maxIndex = Math.Max(maxIndex,BoundIndex(limits.high,format));
+            }
+            else
+#endif
+            {
+                EnsureHost(false);
+                for (int i = 0; i < count; i++)
+                {
+                    long index = ReadInteger(Address(i));
+                    if (index < 0) throw new ArgumentException("bincount indices must be nonnegative.");
+                    if (index > maxIndex) maxIndex = index;
+                }
+            }
+            if (maxIndex >= int.MaxValue) throw new OverflowException("bincount output exceeds Int32 storage.");
+            int size = (int)maxIndex+1;
+
             Tensor result = new Tensor(new long[] { size },type);
             result.version.Placement = placement;
 #if CSXX_GPU_HOST
@@ -118,7 +132,7 @@ public static partial class torch
             return (int)bins;
         }
 
-        private (double min, double max) HistogramRange((double min, double max)? range, double padding)
+        private (double min, double max) HistogramRange((double min, double max)? range, double padding, bool deviceRange = false)
         {
             double a = 0.0;
             double b = 1.0;
@@ -127,6 +141,14 @@ public static partial class torch
                 a = range.Value.min;
                 b = range.Value.max;
             }
+#if CSXX_GPU_HOST
+            else if (deviceRange && count != 0 && dtype == float32 && NeedsDeviceBounds)
+            {
+                var limits = DeviceBounds();
+                a = BitConverter.UInt32BitsToSingle((uint)limits.low);
+                b = BitConverter.UInt32BitsToSingle((uint)limits.high);
+            }
+#endif
             else if (count != 0)
             {
                 EnsureHost(false);
@@ -151,7 +173,7 @@ public static partial class torch
             int placement = ResolvePlacement(this);
             int n = HistogramSize(bins);
             if (!is_floating_point()) throw new ArgumentException("histc requires floating point input.");
-            var range = min == max ? HistogramRange(null,1.0) : HistogramRange(((double)min,(double)max),1.0);
+            var range = min == max ? HistogramRange(null,1.0,true) : HistogramRange(((double)min,(double)max),1.0);
             double low = RoundStorage(range.min);
             double high = RoundStorage(range.max);
             if (!double.IsFinite(low) || !double.IsFinite(high) || low >= high)
@@ -164,7 +186,7 @@ public static partial class torch
             int placement = ResolvePlacement(this,weight);
             int n = HistogramSize(bins);
             ValidateHistogram(weight);
-            var ends = HistogramRange(range,0.5);
+            var ends = HistogramRange(range,0.5,true);
             var edges = new Tensor(new long[] { n+1 },dtype);
             edges.InterpolateRange(ends.min,ends.max,0.0,false);
             edges.version.Placement = placement;

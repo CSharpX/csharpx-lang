@@ -71,8 +71,10 @@ static void histogram(int cores, bool weighted) {
     assert(out[0]==37 && out[5]==0 && out[6]==-41);
 }
 
-static void counts(int cores, bool large) {
+static void counts(int cores, int width) {
     constexpr int n=4189, bins=131;
+    static __gm__ uint8_t bytes[n];
+    static __gm__ uint16_t shorts[n];
     static __gm__ int32_t x[n], counts[bins];
     static __gm__ int64_t y[n], wide[bins+1];
     static __gm__ float weights[n], sums[bins];
@@ -82,17 +84,21 @@ static void counts(int cores, bool large) {
     wide[bins]=-19;
     for(int i=0;i<n;i++) {
         int b=i%5 ? 2 : i%bins;
-        x[i]=b; y[i]=b; weights[i]=(i%8)*0.25f;
+        bytes[i]=b; shorts[i]=b; x[i]=b; y[i]=b; weights[i]=(i%8)*0.25f;
         expected[b]++;
         total[b]+=weights[i];
     }
-    distributed(cores,bins,partitioned_BinCount,large?nullptr:x,large?y:nullptr,nullptr,counts,nullptr,
-                n,bins,large,false,0,33,1,1,128,1,1);
+    auto run=[&](bool weighted) {
+        distributed(cores,bins,partitioned_BinCount,width==1?bytes:nullptr,width==2?shorts:nullptr,
+                    width==4?x:nullptr,width==8?y:nullptr,weighted?weights:nullptr,
+                    weighted?nullptr:counts,weighted?sums:nullptr,
+                    n,bins,width==1,width==2,width==4,weighted,0,33,1,1,128,1,1);
+    };
+    run(false);
     assert(AscendC::atomic_writes==n);
     distributed(cores,bins,partitioned_BinCountWiden,counts,wide,bins,0,2,1,1,128,1,1);
     assert(wide[bins]==-19 && AscendC::atomic_writes==0);
-    distributed(cores,bins,partitioned_BinCount,large?nullptr:x,large?y:nullptr,weights,nullptr,sums,
-                n,bins,large,true,0,33,1,1,128,1,1);
+    run(true);
     assert(AscendC::atomic_writes==n);
     for(int i=0;i<bins;i++) assert(wide[i]==expected[i] && sums[i]==total[i]);
 }
@@ -102,7 +108,6 @@ int main() {
     for(int cores : {1,3,7,32}) {
         histogram(cores,true);
         histogram(cores,false);
-        counts(cores,true);
-        counts(cores,false);
+        for(int width : {1,2,4,8}) counts(cores,width);
     }
 }

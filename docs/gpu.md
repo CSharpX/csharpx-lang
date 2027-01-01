@@ -347,9 +347,11 @@ detaching it first.
 - [Histograms](../libraries/TorchSharp/Histogram.csxx) support explicit
   edges, uniform ranges, weights, density, `out` pairs and `histc`.
   Float32 deposits and unweighted or Float32-weighted `bincount` use
-  shared device kernels. Index validation and finding the output length
-  of `bincount` currently need host access. Automatic ranges also inspect
-  input data. Other dtypes count on the host. The six managed histogram
+  shared device kernels. For pending device inputs larger than 16 bytes,
+  [a bounded reduction](../libraries/TorchSharp/Kernels.Bounds.csxx)
+  transfers just one pair of extrema to validate `bincount` indices or
+  infer Float32 histogram ranges. This shape decision still synchronizes
+  the stream. Other dtypes count on the host. The six managed histogram
   selectors return CPU tensors. As in the reference, `histc` is detached,
   while tracked histogram and weighted bincount results reject backward.
   See [the CSharpX tests](../tests/gpu/TorchHistogram.csxx).

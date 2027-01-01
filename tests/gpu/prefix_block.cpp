@@ -118,11 +118,57 @@ static void search(int cores) {
     }
 }
 
+static void bounds(int cores) {
+    constexpr int n=66667, capacity=2*((n+255)/256)+1;
+    static __gm__ uint64_t keys[n], first[capacity], second[capacity];
+    static __gm__ uint32_t numbers[n];
+    static __gm__ uint16_t shorts[n];
+    static __gm__ uint8_t bytes[n];
+    for(int i=0;i<n;i++) {
+        keys[i]=(1ull<<53)+i;
+        numbers[i]=__builtin_bit_cast(uint32_t,float(i-77));
+        shorts[i]=uint16_t(i-7);
+        bytes[i]=uint8_t(i);
+    }
+    keys[851]=1ull<<63;
+    keys[n-1]=(1ull<<53)+123457;
+    for(int fmt : {-64,-16,-8,-1,2,2}) {
+        int size=n;
+        auto dst=first;
+        auto src=keys;
+        for(int pass=0;;pass++) {
+            int groups=(size+255)/256;
+            dst[2*groups]=27;
+            bool tiny=pass==0 && (fmt==-8 || fmt==-1);
+            bool narrow=pass==0 && fmt==-16;
+            bool single=pass==0 && fmt==2;
+            distributed(cores,2*groups,partitioned_BoundsWords,tiny?bytes:nullptr,narrow?shorts:nullptr,
+                        single?numbers:nullptr,(!tiny&&!narrow&&!single)?src:nullptr,dst,size,groups,
+                        fmt,tiny,narrow,single,(groups+15)/16,1,1,16,1,1);
+            assert(dst[2*groups]==27);
+            if(groups==1) break;
+            src=dst;
+            dst=dst==first ? second : first;
+            size=2*groups;
+        }
+        if(fmt==-64) assert(dst[0]==(1ull<<63) && dst[1]==keys[n-1]);
+        if(fmt==-16) assert(dst[0]==32768 && dst[1]==32767);
+        if(fmt==-8) assert(dst[0]==128 && dst[1]==127);
+        if(fmt==-1) assert(dst[0]==0 && dst[1]==255);
+        if(fmt==2) {
+            if(numbers[n-2]==0x7fc00123u) assert(dst[0]==0x7fc00123u && dst[1]==0x7fc00123u);
+            else assert(dst[0]==numbers[0] && dst[1]==numbers[n-1]);
+            numbers[n-2]=0x7fc00123u;
+        }
+    }
+}
+
 int main() {
     for (int cores : {1,3,7,32}) {
         prefix(cores,true);
         prefix(cores,false);
         reduce(cores);
         search(cores);
+        bounds(cores);
     }
 }

@@ -37,18 +37,24 @@ static unsafe partial class Kernels
         if (index >= 0 && index < bins) atomicAdd(&hist[index],weighted ? weights[i] : 1.0f);
     }
 
-    public static void BinCount(int* small, long* wide, float* weights, int* counts, float* sums,
-                                int n, int bins, bool large, bool weighted, int offset)
+    public static void BinCount(byte* bytes, ushort* shorts, int* small, long* wide,
+                                float* weights, int* counts, float* sums, int n, int bins,
+                                bool tiny, bool halfWidth, bool single, bool weighted, int offset)
     {
-        BlockRead(small,large ? 0 : n);
-        BlockRead(wide,large ? n : 0);
+        BlockRead(bytes,tiny ? n : 0);
+        BlockRead(shorts,halfWidth ? n : 0);
+        BlockRead(small,single ? n : 0);
+        BlockRead(wide,!tiny && !halfWidth && !single ? n : 0);
         BlockRead(weights,weighted ? n : 0);
         BlockAtomic(counts,weighted ? 0 : bins);
         BlockAtomic(sums,weighted ? bins : 0);
         int local = blockIdx.x*blockDim.x+threadIdx.x;
         if (local >= n-offset) return;
         int i = offset+local;
-        long key = large ? wide[i] : (long)small[i];
+        // The range reduction rejected negative signed keys before the
+        // deposit pass, so the narrow storage words need no sign extension.
+        long key = tiny ? (long)bytes[i] : halfWidth ? (long)shorts[i] :
+                   single ? (long)small[i] : wide[i];
         if (key < 0L || key >= (long)bins) return;
         int index = (int)key;
         if (weighted) atomicAdd(&sums[index],weights[i]);

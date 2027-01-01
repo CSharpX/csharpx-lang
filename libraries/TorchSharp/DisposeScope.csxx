@@ -397,6 +397,20 @@ public sealed unsafe partial class DisposeScope : IDisposable
         return *(int*)host;
     }
 
+    // One synchronous shape decision. A scratch address must not escape
+    // this operation or survive the next reservation of the same slot.
+    internal static (ulong low, ulong high) ReadBounds(nint device)
+    {
+        Synchronize();
+        ScopeFrame* frame = (ScopeFrame*)top;
+        nint host = Host(frame,16UL);
+        Cuda.Check(Cuda.cudaMemcpy(host,device,16UL,Cuda.cudaMemcpyDeviceToHost));
+        frame->Downloads++;
+        frame->DownloadBytes += 16L;
+        ulong* pair = (ulong*)host;
+        return (pair[0],pair[1]);
+    }
+
     internal static void Download(long owner, nint device, Tensor tensor)
     {
         Find(owner);

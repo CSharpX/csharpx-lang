@@ -392,7 +392,7 @@ fn markdown(report: &[Report<'_>]) {
     );
     if let Some(c) = report.iter().find(|r| r.owner == "Cuda") {
         println!(
-            "CUDA Runtime 同名方法 {} / {}（{}）。这个数字仅覆盖指定头文件的函数名。实际设备支持、错误码、数值精度与性能需单独验证。\n",
+            "CUDA Runtime 同名方法 {} / {}（{}）。这个数字仅覆盖指定头文件的函数名。[后端调用路径](gpu-cuda-routes.zh-CN.md)逐项列出直接返回 801 的方法。实际设备支持、错误码、数值精度与性能需单独验证。\n",
             c.common_names,
             c.upstream_names,
             percent(c.common_names, c.upstream_names)

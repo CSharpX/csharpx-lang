@@ -1,0 +1,281 @@
+#!/usr/bin/env python3
+"""Compile the same public CUDA Runtime call sites on every CSharpX host backend.
+
+The report describes generated static routes. No driver is loaded or called.
+Use --cuda-include to also pin the imported inventory to the CUDA 12.6 C AST.
+"""
+
+import argparse
+import collections
+import json
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+
+from verify_cuda_bindings import SYNTHESIZED, THREAD_ALIASES, clang_api, source_runtime
+from verify_cuda_layout import FILES, ROOT
+
+BACKENDS = {
+    "nvidia": "CSXX_NVIDIA",
+    "cpu": "CSXX_CPU",
+    "ascend": "CSXX_ASCEND",
+    "ascend-a2": "CSXX_ASCEND;CSXX_ASCEND_A2",
+    "ascend-a3": "CSXX_ASCEND;CSXX_ASCEND_A2",
+}
+# Only these four CUDA header names are always redirected to v2. The
+# remaining v2 functions are distinct declarations in the public header.
+REDIRECTS = {name + "_v2": name for name in (
+    "cudaGetDeviceProperties", "cudaStreamGetCaptureInfo",
+    "cudaSignalExternalSemaphoresAsync", "cudaWaitExternalSemaphoresAsync",
+)}
+BODIES = re.compile(r'^define internal [^\n]* @csxx\.(\d+)\([^\n]*\{(.*?)^\}', re.M | re.S)
+MARKER = re.compile(r'store i32 (7\d{8}), ptr %slot\d+')
+EDGE = re.compile(r'\bcall [^\n@]*@csxx\.(\d+)\(')
+CSTR = re.compile(r'^@csxx\.cstr\.(\d+) = .*?c"(.*)\\00"$', re.M)
+FFI = re.compile(r'@csxx_ffi_resolve\(ptr @csxx\.ffi\.slot\.\d+, ptr @csxx\.cstr\.(\d+), ptr @csxx\.cstr\.(\d+)\)')
+BASE = 700_000_000
+KERNEL = """static unsafe class Kernels {
+    public static readonly int Seed;
+    public static void Apply(int* output) {
+        if (threadIdx.x == 0) output[0] = Seed;
+    }
+}
+"""
+
+
+def require(condition, message):
+    if not condition:
+        raise ValueError(message)
+
+
+def inventory(args, temp):
+    imports = source_runtime(temp, "unused")
+    exports = set(imports) | SYNTHESIZED
+    if args.cuda_include:
+        _, api = clang_api(args.clang, args.cuda_include)
+        require(set(api) == exports, f"CUDA 12.6 export mismatch {sorted(set(api) ^ exports)}")
+    names = {REDIRECTS.get(k, k): k for k in exports}
+    require(len(names) == len(exports) == 303 and len(imports) == 296, "unexpected CUDA inventory")
+    return names
+
+
+def invoke(compiler, *args):
+    return subprocess.check_output([compiler, *args], text=True, timeout=180)
+
+
+def configure(compiler, host, device, backend):
+    # Reuse the actual generated host bindings including callback and symbol
+    # resolution. emit-ir operates on the same sources as gpu check.
+    defines = BACKENDS[backend] + ";CSXX_GPU_HOST;CSXX_GPU_SYMBOLS"
+    (host / "Probe.csxxproj").write_text(
+        '<Project Sdk="CSharpX.Sdk"><PropertyGroup><DefineConstants>' + defines +
+        '</DefineConstants></PropertyGroup></Project>\n')
+    (host / "Bindings.csxx").write_text(invoke(compiler, "gpu", "bindings", device, "--backend", backend))
+
+
+def declarations(compiler, host, names):
+    def spelling(typ):
+        return typ.replace("System.IntPtr", "nint").replace("System.UIntPtr", "nuint")
+
+    result = {}
+    sources = {}
+    for item in json.loads(invoke(compiler, "symbols", host)):
+        if (item["kind"] != "method" or item["owner"] != "Cuda" or not item["public"]
+                or item["instance"] or item["name"] not in names):
+            continue
+        key = (item["name"], spelling(item["type"]), tuple(spelling(p["type"]) for p in item["params"]))
+        require(key not in result, f"duplicate public method {key}")
+        path = Path(item["file"])
+        if path not in sources:
+            sources[path] = path.read_text().splitlines()
+        require(item["name"] in sources[path][item["line"] - 1], f"stale source link {key}")
+        result[key] = f"{path.name}#L{item['line']}"
+    missing = set(names) - {k[0] for k in result}
+    require(not missing, f"missing public methods {sorted(missing)}")
+    return result
+
+
+def probe_source(methods):
+    # Emit one real, statically typed public call per overload. Identify
+    # its unoptimized IR by a local marker independent of function order.
+    lines = ["using System;", 'Console.WriteLine("CUDA routes");', "static class CudaRoutes", "{"]
+    for i, (name, result, params) in enumerate(methods):
+        decl = ", ".join(f"{t} p{j}" for j, t in enumerate(params))
+        args = ", ".join((t.split()[0] + " " if t.startswith(("out ", "ref ", "in ")) else "") +
+                         f"p{j}" for j, t in enumerate(params))
+        lines.append(f"    public static {result} Route{i}({decl}) "
+                     f"{{ int marker = {BASE+i}; return Cuda.{name}({args}); }}")
+    return "\n".join(lines + ["}", ""])
+
+
+def analyze(ir, methods, locations):
+    bodies = dict(BODIES.findall(ir))
+    codes = dict(CSTR.findall(ir))
+    probes = [(int(m) - BASE, f) for f, text in bodies.items() for m in MARKER.findall(text)]
+    require(len(probes) == len(methods) and sorted(n for n, _ in probes) == list(range(len(methods))),
+            "IR markers missing or duplicated, check unoptimized code generation")
+    edges = {f: EDGE.findall(text) for f, text in bodies.items()}
+    imports = {f: {(codes[a], codes[b]) for a, b in FFI.findall(text)} for f, text in bodies.items()}
+    require(sum(len(FFI.findall(t)) for t in bodies.values()) == ir.count("call ptr @csxx_ffi_resolve("),
+            "unparsed native import in generated IR")
+    result = collections.defaultdict(list)
+    for n, probe in sorted(probes):
+        key = methods[n]
+        name, ret, params = key
+        require(len(edges[probe]) + len(imports[probe]) == 1, f"unexpected call site {key}")
+        entry = edges[probe][0] if edges[probe] else probe
+        returns = re.findall(r'\bret i32 (\S+)', bodies[entry])
+        # A literal 801 on every direct return is a conservative lower
+        # bound. A helper result, phi or parameter check stays unclassified.
+        unsupported = ret == "int" and bool(returns) and set(returns) == {"801"}
+        seen, pending, native = set(), [probe], set()
+        while pending:
+            f = pending.pop()
+            if f in seen:
+                continue
+            seen.add(f)
+            pending.extend(edges[f])
+            native.update(imports[f])
+        cuda = sorted({s for lib, s in native if lib == "cudart"})
+        acl = sorted({s for lib, s in native if lib == "ascendcl"})
+        result[name].append({
+            "method": f"{ret} {name}({', '.join(params)})",
+            "location": locations[key],
+            "always_801": unsupported,
+            "cudart": cuda,
+            "ascendcl": acl,
+            "other": sorted({s for lib, s in native if lib not in {"cudart", "ascendcl"}}),
+        })
+    return dict(sorted(result.items()))
+
+
+def inspect(compiler, temp, names):
+    host, device = temp / "Host", temp / "Device"
+    host.mkdir()
+    device.mkdir()
+    # Include the portable implementations that are inactive on NVIDIA.
+    for module in (*FILES, "GraphCapture", "PortableArrays", "PortablePools"):
+        path = ROOT / "runtime" / "gpu" / (module + ".csxx")
+        shutil.copyfile(path, host / path.name)
+    (device / "Kernels.csxx").write_text(KERNEL)
+    (host / "Program.csxx").write_text('using System; Console.WriteLine("CUDA");\n')
+    configure(compiler, host, device, "nvidia")
+    methods = sorted(declarations(compiler, host, names))
+    source = probe_source(methods)
+    for project in (host, device):
+        (project / "Program.csxx").write_text(source)
+    results = {}
+    for backend in BACKENDS:
+        configure(compiler, host, device, backend)
+        locations = declarations(compiler, host, names)
+        mismatch = sorted(set(methods) ^ set(locations))
+        require(not mismatch, f"{backend} signature mismatch {mismatch}")
+        invoke(compiler, "gpu", "check", device, "--backend", backend)
+        report = analyze(invoke(compiler, "emit-ir", host), methods, locations)
+        for name, overloads in report.items():
+            exports = {s for r in overloads for s in r["cudart"]}
+            if backend == "nvidia" and name != "cudaCreateChannelDesc":
+                expected = names[THREAD_ALIASES.get(name, name)]
+                require(expected in exports, f"{name} does not reach {expected} on NVIDIA")
+            if backend != "nvidia":
+                require(not exports, f"unexpected CUDA dependency in {backend} {name}")
+            if not backend.startswith("ascend"):
+                require(not any(r["ascendcl"] for r in overloads),
+                        f"unexpected Ascend dependency in {backend} {name}")
+        results[backend] = report
+        blocked = sum(all(r["always_801"] for r in rows) for rows in report.values())
+        print(f"{backend}: {len(report)} public names, {len(methods)} calls, "
+              f"{blocked} names with only literal 801 returns", file=sys.stderr)
+    return results
+
+
+LABELS = ("CUDA", "ACL", "本地", "部分 801", "801")
+
+
+def label(rows):
+    if all(x["always_801"] for x in rows):
+        return "801"
+    if any(x["always_801"] for x in rows):
+        return "部分 801"
+    if any(x["cudart"] for x in rows):
+        return "CUDA"
+    if any(x["ascendcl"] for x in rows):
+        return "ACL"
+    return "本地"
+
+
+def markdown(results):
+    first = results["nvidia"]
+    count = sum(len(rows) for rows in first.values())
+    lines = [
+        "# CUDA Runtime 12.6 的编译与调用路径",
+        "",
+        f"每个目标都检查同一份 CSharpX 程序，包含 {len(first)} 个公开函数名、{count} 个完整参数调用。",
+        "用 [verify_cuda_routes.py](../tools/verify_cuda_routes.py) 从编译器符号表生成调用，",
+        "先执行 `gpu check`，再分析未优化的主机 LLVM IR。未加载驱动，未运行设备代码。",
+        "",
+        "| 目标 | CUDA | ACL | 本地 | 部分 801 | 801 |",
+        "|---|---:|---:|---:|---:|---:|",
+    ]
+    for backend, methods in results.items():
+        counts = collections.Counter(label(rows) for rows in methods.values())
+        lines.append("| " + backend + " | " + " | ".join(str(counts[k]) for k in LABELS) + " |")
+    lines.extend([
+        "",
+        "- **801** 表示所有重载在直接函数体内的每个 i32 返回值都是常量 `cudaErrorNotSupported`。",
+        "  **部分 801** 表示只有部分重载满足此条件。这两列优先统计。",
+        "  经辅助函数、条件分支、参数验证、间接调用或运行时检查才返回错误的路径可能未计入。",
+        "- **CUDA** 或 **ACL** 表示至少一个重载经静态调用图可达 `cudart` 或 `ascendcl` 导入。",
+        "  NVIDIA 还逐个核对同名或重定向的导出和六个旧线程别名。",
+        "  在昇腾上，可能只是间接调用某个内存或流接口，不保证有对应的原生算子。",
+        "- **本地** 表示没有查到上述两类导入，可能包括生成的宿主绑定、软件实现及其他错误路径。",
+        "  禁止把几列相加换算成功能可用率。正确性、错误码、异步、并发和性能需要运行验证。",
+        "- 单元格链接指向该目标中首个匹配声明。`--json` 输出包含每个重载、其声明位置和可达导入。",
+        "",
+        "```sh",
+        'python3 tools/verify_cuda_routes.py target/debug/csxx --cuda-include "$CUDA_HOME/include" --check docs/gpu-cuda-routes.zh-CN.md',
+        "python3 tools/verify_cuda_routes.py target/debug/csxx --json > target/cuda-routes.json",
+        "```",
+        "",
+        "| 函数 | 重载 | " + " | ".join(BACKENDS) + " |",
+        "|---|---:|" + "---|" * len(BACKENDS),
+    ])
+    for name, overloads in first.items():
+        values = []
+        for methods in results.values():
+            rows = methods[name]
+            values.append(f"[{label(rows)}](../runtime/gpu/{rows[0]['location']})")
+        lines.append(f"| `{name}` | {len(overloads)} | " + " | ".join(values) + " |")
+    return "\n".join(lines) + "\n"
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("compiler", type=Path)
+    parser.add_argument("--cuda-include", type=Path)
+    parser.add_argument("--clang", default="clang")
+    output = parser.add_mutually_exclusive_group()
+    output.add_argument("--json", action="store_true")
+    output.add_argument("--check", type=Path)
+    output.add_argument("--write", type=Path)
+    args = parser.parse_args()
+    with tempfile.TemporaryDirectory(prefix="csxx-cuda-routes-") as temp:
+        work = Path(temp)
+        routes = inspect(args.compiler.resolve(), work, inventory(args, work))
+    text = markdown(routes)
+    if args.check:
+        if args.check.read_text() != text:
+            raise SystemExit(f"stale report {args.check}, regenerate with --write")
+    elif args.write:
+        args.write.write_text(text)
+    elif args.json:
+        print(json.dumps(routes, indent=2))
+    else:
+        sys.stdout.write(text)
+
+
+if __name__ == "__main__":
+    main()

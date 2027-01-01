@@ -448,7 +448,7 @@ GPU_FILES = (
     "tools/benchmark_gpu_frontend.py", "tools/benchmark_gc_frames.py",
     "tests/gpu/TorchModulePlacement.csxx", "tests/gpu/TorchReverse.csxx",
     "tools/verify_torchsharp_checkpoint.py", "tools/verify_compat.py", "tests/gpu/TorchCheckpoint.csxx",
-    "tools/verify_cuda_layout.py", "tools/verify_cuda_bindings.py",
+    "tools/verify_cuda_layout.py", "tools/verify_cuda_bindings.py", "tools/verify_cuda_routes.py",
     "tests/gpu/cuda_launch.c", "tests/gpu/CudaLaunch.csxx",
     "tests/gpu/cuda_driver.c", "tests/gpu/CudaDriver.csxx",
     "tests/gpu/cuda_ipc.c", "tests/gpu/CudaIpc.csxx",
@@ -604,7 +604,7 @@ def main():
             files[path.relative_to(ROOT).as_posix()] = path
     for guide in (
         "README", "async-disposal", "backend-stability", "bounded-queue", "bounds-checks", "byte", "byte-memory", "byte-views", "channels", "closed-programs", "codegen32", "codegen33", "compatibility", "concurrent-queue", "design", "enums", "file-async", "first-run", "first-use-trials",
-        "functions", "gc-pause", "gc-profile", "generic-inference", "gpu", "gpu-api.zh-CN", "gpu-compiler.zh-CN", "gpu-compiler-next.zh-CN", "gpu-compiler-tasks.zh-CN", "gpu-tile-rs.zh-CN", "gpu-tile-dispatch.zh-CN", "gpu-references", "http-async", "http-server", "incremental-builds", "json", "language", "latency", "middleware", "postgres", "service-operations", "listener-capacity", "listener-profile", "log-performance", "memory", "native-abi", "numerics", "roadmap", "systems-roadmap",
+        "functions", "gc-pause", "gc-profile", "generic-inference", "gpu", "gpu-api.zh-CN", "gpu-compiler.zh-CN", "gpu-compiler-next.zh-CN", "gpu-compiler-tasks.zh-CN", "gpu-cuda-routes.zh-CN", "gpu-tile-rs.zh-CN", "gpu-tile-dispatch.zh-CN", "gpu-references", "http-async", "http-server", "incremental-builds", "json", "language", "latency", "middleware", "postgres", "service-operations", "listener-capacity", "listener-profile", "log-performance", "memory", "native-abi", "numerics", "roadmap", "systems-roadmap",
         "packages", "performance", "proofs", "quality-results", "release-rehearsal", "routing", "runtime-faults", "soak", "sqlite", "stability", "stream-memory", "streams", "task-composition", "tasks",
         "utf8-parsing", "windows-store-0291", "windows-store-030",
     ):

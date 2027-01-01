@@ -2543,12 +2543,17 @@ For code using named arguments on older builds of this branch, update
 overload keeps TorchSharp's spelling `is_casual`. Calls using `is_causal`,
 `scale` or `enable_gqa` select the extended overload.
 
+See the [per-backend CUDA call paths](gpu-cuda-routes.zh-CN.md). The
+route check compiles identical public calls and traces the unoptimized
+LLVM IR. Its count of unconditional status 801 returns is a lower bound.
+A successful compilation does not establish support for any device.
 For the 303 CUDA 12.6 host names, also test the actual binary declarations.
 These checks need Clang, a 64-bit LP64 host and the matching CUDA headers.
 
 ```sh
 python3 tools/verify_cuda_layout.py target/debug/csxx --cuda-include "$CUDA_HOME/include"
 python3 tools/verify_cuda_bindings.py target/debug/csxx --cuda-include "$CUDA_HOME/include"
+python3 tools/verify_cuda_routes.py target/debug/csxx --cuda-include "$CUDA_HOME/include" --check docs/gpu-cuda-routes.zh-CN.md
 ```
 
 The second check obtains versioned export names and signatures from Clang's

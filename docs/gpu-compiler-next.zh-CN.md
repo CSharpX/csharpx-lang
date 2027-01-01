@@ -3202,3 +3202,10 @@ int sum = __reduce_add_sync(mask, value);
 3. [标准库](../stdlib/ListInterfaces.csxx) 分开实现 [IList<T>](https://learn.microsoft.com/en-us/dotnet/api/system.collections.generic.ilist-1?view=net-10.0)、ICollection<T> 和两个只读接口。仅当源程序需要这些类型时载入额外分部声明。`List<T>` 直接实现接口，枚举器保存版本号。向量由固定长度的 `ArrayListView<T>` 转发读写、Contains、IndexOf 和 CopyTo，Add、Remove、Insert、RemoveAt 与 Clear 抛出 NotSupportedException。null 保持为 null。数组和视图共享元素，转换后视图本身拥有独立引用身份，尚不支持反向强制转换回数组。
 4. [函数参数推断](../src/functional/arguments.rs) 先用原始类型选择重载，再为获选的接口插入数组视图，保留命名参数。`IList<int> items = [1,2]` 产生可增删的 List，`IList<int> items = new int[] {1,2}` 使用定长视图。[类型投影](../src/functional/types.rs) 跟随间接继承，并限制未验证泛型图的展开。可变接口保持元素类型不变，只读接口支持引用类型的协变。
 5. `torch.autograd` 的四个名称、六条声明均匹配。`grad` 另保留返回数组的数组重载。`torch.concatenate` 使用上游参数名 `axis`。`DisposeScope.Attach(IEnumerable<IDisposable>)` 返回 IReadOnlyList，应通过 Count 读取个数。`IList<Tensor>` 支持矩阵链、拼接、笛卡尔积、广播、多根反向传播和非零索引。
+
+## P0.85　验证张量输入的重载选择与所有权
+
+1. [构造器生成器](../tools/generate_typed_inputs.py) 为十种实数和布尔类型产生具体重载。在改动模板后运行 `python3 tools/generate_typed_inputs.py --write`，再去掉 `--write` 核对。调用端要区分数组恒等转换、到 `IList<T>` 的接口转换及展开 `params`。如果数组被优先绑定到列表，`as_tensor` 就会失去共享写入语义。`long[]` 版本允许上游命名参数 `dataArray:`。保留 float 的旧式形状调用，测试包含命名参数顺序、标量及空矩阵。
+2. [实现](../libraries/TorchSharp/TensorInputs.csxx) 把私有输入句柄交给 `BuildInput`。`tensor` 克隆共享数组，类型变换只需一次拷贝，列表快照和矩阵扁平化的私有数组可直接接管。用 `ReferenceEquals` 判断句柄是否重用。`SetNames`、`requires_grad_` 和 `Place` 任一失败，`finally` 都要回收临时句柄并保持调用方数据可用。`as_tensor(Tensor)` 保留梯度图并允许单独释放别名。
+3. [运行测试](../tests/gpu/TorchInputs.csxx) 检查十种 dtype、共享写入、复制、维度、梯度、五种异常和作用域计数。按 [接口清单命令](gpu.md#api-inventory) 生成 JSON，追加 `--owner torch --method tensor --method as_tensor --matched-only`，这次在六个编译配置各验证 107 个声明的 697 种调用形式。`clamp` 和 `clamp_` 省略两个边界时 Roslyn 5.9 给出 CS0121，CSharpX 给出 CSXX2008。调用生成器给定至少一个静态类型已知的边界，保留两组重载。
+4. 下一步仍需编译器为 `System.Array` 实现跨元素类型和秩的公共表示，补充三维以上矩形数组的解析、索引和布局。保留 `T[]` 的向量布局与 `IList<T>` 特例，矩形数组不能隐式转为 `IList<T>`。先验收 `Array a = new int[2,0,4];` 的 `Rank`、`Length`、`GetLength(2)` 分别为 3、0、4，再补动态 `tensor(Array)`。含引用的 `ReadOnlySpan<Tensor>` 要跟踪根、切片和存活期，不能通过裸地址绕过 GC。

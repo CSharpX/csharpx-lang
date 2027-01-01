@@ -66,11 +66,18 @@ def expressions(args):
                 yield f"optional{i}", required+[named[i]]
 
 
-def generate(report, owner, matched_only):
+def generate(report, owner, matched_only, methods=None):
     data = next(entry for entry in report if entry["owner"] == owner)
-    missing = set(data["unmatched_headers"])
-    if not matched_only and (data["missing"] or missing):
-        raise ValueError(f"unmatched upstream declarations {data['unmatched_headers']}")
+    upstream = data["upstream"]
+    if methods:
+        unknown = set(methods).difference(upstream)
+        if unknown:
+            raise ValueError(f"unknown {owner} methods {sorted(unknown)}")
+        upstream = {name: upstream[name] for name in methods}
+    headers = {d["signature"] for group in upstream.values() for d in group}
+    missing = headers.intersection(data["unmatched_headers"])
+    if not matched_only and missing:
+        raise ValueError(f"unmatched upstream declarations {sorted(missing)}")
     lines = [
         "using System;", "using System.Collections.Generic;", "using TorchSharp;",
         "using TorchSharp.Modules;", "using Modules = TorchSharp.Modules;",
@@ -79,29 +86,46 @@ def generate(report, owner, matched_only):
     ]
     if owner in ("torch.nn.init","torch.nn.utils.rnn"):
         lines.insert(5,f"using static TorchSharp.{owner};")
+    if owner in ("torch", "torch.Tensor"):
+        lines.insert(1, "using CSharpX;")
+        lines.insert(2, "using Utils = TorchSharp.Utils;")
+        if owner == "torch.Tensor":
+            lines.insert(1, "using System.IO;")
+    qualifier = owner.removeprefix("torch.")
     count = total = 0
-    for name, items in sorted(data["upstream"].items()):
+    for name, items in sorted(upstream.items()):
         for header in sorted({item["signature"] for item in items}):
             if header in missing:
                 continue
-            # Close generic container probes with a real module subtype.
+            # Close generic module containers and scalar accessors with
+            # concrete types satisfying the original constraints.
             generic = f" {name}<T>(" in header
-            bound = re.sub(r"\bT\b", "Linear", header) if generic else header
+            element = "float" if owner == "torch.Tensor" else "Linear"
+            bound = re.sub(r"\bT\b", element, header) if generic else header
             # Disambiguate torch.nn.Module from the experimental Modules.Module.
             bound = re.sub(r"(?<![\w.])Module\b", "nn.Module", bound)
-            callee = f"{name}<Linear>" if generic else name
-            result, args = declaration(callee, bound)
+            callee = f"{name}<{element}>" if generic else name
+            instance = owner == "torch.Tensor" and not bound.startswith("static ")
+            result, args = declaration(callee, "static "+bound if instance else bound)
             params = ", ".join(f"{arg[0].removeprefix('params ')} p{i}" for i, arg in enumerate(args))
+            if instance:
+                params = "Tensor receiver"+(", "+params if params else "")
             cases = list(expressions(args))
             if len(args) == 1 and args[0][0].startswith("params "):
                 cases.extend([("empty", []), ("expanded", ["p0[0]", "p0[1]"])])
             for form, actual in cases:
-                call = f"{owner[6:]}.{callee}({', '.join(actual)})"
+                # With both limits omitted the Tensor and Scalar overloads
+                # are indistinguishable (Roslyn CS0121). Supply one typed
+                # lower or upper bound in the optional argument probes.
+                if owner in ("torch","torch.Tensor") and name in ("clamp","clamp_") and form == "defaults":
+                    continue
+                member = "@"+callee if callee in ("bool", "char", "byte", "sbyte", "int", "short", "long", "float", "double") else callee
+                call = f"{'receiver' if instance else qualifier}.{member}({', '.join(actual)})"
                 lines.append(f"    public static {result} Test{count}_{form}({params}) => {call};")
                 total += 1
             count += 1
     lines.append("}")
-    if count + len(missing) != data["upstream_headers"] or count == 0:
+    if count + len(missing) != (len(headers) if methods else data["upstream_headers"]) or count == 0:
         raise ValueError("invalid number of overloads")
     return lines, count, total
 
@@ -112,13 +136,15 @@ def main():
     parser.add_argument("report", type=Path, help="gpu_api --json output")
     parser.add_argument("--backend", choices=TARGETS, action="append")
     parser.add_argument("--source", type=Path, help="save the generated CSharpX for inspection")
-    parser.add_argument("--owner", choices=("torch.nn.functional", "torch.nn", "torch.nn.init", "torch.nn.utils.rnn"),
+    parser.add_argument("--owner", choices=("torch", "torch.Tensor", "torch.autograd", "torch.linalg",
+                                            "torch.nn.functional", "torch.nn", "torch.nn.init", "torch.nn.utils.rnn"),
                         default="torch.nn.functional")
+    parser.add_argument("--method", action="append", help="restrict checks to one or more method names")
     parser.add_argument("--matched-only", action="store_true",
                         help="skip signatures listed as unmatched in the inventory")
     args = parser.parse_args()
     report = json.loads(args.report.read_text(encoding="utf-8"))
-    lines, count, total = generate(report, args.owner, args.matched_only)
+    lines, count, total = generate(report, args.owner, args.matched_only, args.method)
     code = "\n".join(lines)+"\n"
     if args.source:
         args.source.write_text(code, encoding="utf-8")

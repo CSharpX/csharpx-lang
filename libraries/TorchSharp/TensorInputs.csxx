@@ -1,0 +1,74 @@
+using System;
+using System.Collections.Generic;
+
+namespace TorchSharp;
+
+public static partial class torch
+{
+    // An input header is always private to these factories. Keep only the
+    // returned tensor registered, including when validation or placement fails.
+    private static Tensor BuildInput(Tensor header, ScalarType? dtype, Device device, bool grad, string[] names,
+                                     bool copy)
+    {
+        Tensor result = null;
+        bool complete = false;
+        try
+        {
+            // A type conversion already produces a fresh buffer.
+            ScalarType type = dtype ?? header.dtype;
+            result = type != header.dtype ? header.CastData(type) : copy ? header.clone() : header;
+            result.SetNames(names).requires_grad_(grad).Place(device);
+            complete = true;
+            return result;
+        }
+        finally
+        {
+            if (!object.ReferenceEquals(result,header)) header.Dispose();
+            if (!complete && result is not null) result.Dispose();
+        }
+    }
+
+    private static Tensor CopyInput(Tensor header, ScalarType? dtype, Device device, bool grad, string[] names)
+        => BuildInput(header, dtype, device, grad, names, true);
+
+    // A list snapshot or flattened matrix has no external alias left.
+    private static Tensor OwnInput(Tensor header, ScalarType? dtype, Device device, bool grad, string[] names)
+        => BuildInput(header, dtype, device, grad, names, false);
+
+    private static T[] ListValues<T>(IList<T> rawArray)
+    {
+        if (rawArray == null) throw new ArgumentNullException("rawArray");
+        T[] result = new T[rawArray.Count];
+        rawArray.CopyTo(result,0);
+        return result;
+    }
+
+    private static long[] MatrixSize<T>(T[,] rawArray)
+        => new long[] { rawArray.GetLength(0), rawArray.GetLength(1) };
+
+    private static T[] MatrixValues<T>(T[,] rawArray)
+    {
+        if (rawArray == null) throw new ArgumentNullException("rawArray");
+        T[] result = new T[rawArray.Length];
+        int offset = 0;
+        foreach (var item in rawArray) result[offset++] = item;
+        return result;
+    }
+
+    private static Tensor FloatHeader(float[] data, long[] shape)
+    {
+        if (data == null) throw new ArgumentNullException("data");
+        return new Tensor(data, shape ?? new long[] { data.Length });
+    }
+
+    // Preserve array sharing on CPU. A cast or transfer makes independent storage.
+    private static Tensor AsArrayInput(Tensor header, ScalarType? dtype, Device device)
+        => BuildInput(header, dtype, device, false, null, device != null && device.type != DeviceType.CPU);
+
+    public static Tensor as_tensor(Tensor data, ScalarType? dtype = null, Device? device = null)
+    {
+        if (data is null) throw new ArgumentNullException("data");
+        Tensor value = device == null ? data.to_type(dtype ?? data.dtype) : data.to(dtype ?? data.dtype, device);
+        return object.ReferenceEquals(value,data) ? data.alias() : value;
+    }
+}

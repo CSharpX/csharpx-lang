@@ -210,7 +210,13 @@ detaching it first.
   range can feed `index_select(0,ids)` without copying indices back to the
   host. Other range factories compute on the host and honor placement.
   `empty` returns zero-initialized storage. `tensor` copies input arrays.
-  `from_array` and `as_tensor(float[])` share storage.
+  `from_array` and `as_tensor` with a one-dimensional array share the
+  original storage on CPU if the dtype is unchanged. This applies to
+  all ten real and boolean dtypes. A list is snapshotted, and `tensor(T[,])`
+  copies in row-major order, retaining zero-length dimensions. `as_tensor(t)`
+  returns an independently disposable alias if `t` needs no conversion.
+  See [typed inputs](../libraries/TorchSharp/TensorInputs.csxx) and
+  [examples](../tests/gpu/TorchInputs.csxx).
 - [Tensor extensions](../libraries/TorchSharp/TensorExtensions.csxx) support
   `data.ToTensor(new long[] { rows, cols })` for all ten real and boolean
   dtypes. Set `doCopy:true` for an independent copy. A scalar can call
@@ -2590,12 +2596,22 @@ cargo run --locked --example gpu_api -- \
 python3 tools/verify_torchsharp_calls.py target/debug/csxx target/gpu-api.json
 python3 tools/verify_torchsharp_calls.py target/debug/csxx target/gpu-api.json --owner torch.nn.init
 python3 tools/verify_torchsharp_calls.py target/debug/csxx target/gpu-api.json --owner torch.nn --matched-only
+python3 tools/verify_torchsharp_calls.py target/debug/csxx target/gpu-api.json --owner torch --matched-only
+python3 tools/verify_torchsharp_calls.py target/debug/csxx target/gpu-api.json --owner torch.Tensor --matched-only
+python3 tools/verify_torchsharp_calls.py target/debug/csxx target/gpu-api.json --owner torch.autograd
+python3 tools/verify_torchsharp_calls.py target/debug/csxx target/gpu-api.json --owner torch.linalg --matched-only
+python3 tools/generate_typed_inputs.py
 ```
 
 The default check fails for any unmatched declaration. `--matched-only`
 limits generation to matched signatures while an owner is being ported.
 Container probes include empty and expanded `params` calls and specialize
-the generic module argument with `Linear`. The source comparison normalizes
+the generic module argument with `Linear`. Tensor probes instantiate `T` with
+`float`. Use `--method tensor --method as_tensor` with `--owner torch`
+to isolate the input factories. For `clamp` and `clamp_` the probes
+always supply at least one typed bound because omitting both is ambiguous
+between the Tensor and Scalar overloads in C# and CSharpX.
+The source comparison normalizes
 comma spacing in generic types, parameter lists and tuples, preserving quoted defaults.
 
 For code using named arguments on older builds of this branch, update

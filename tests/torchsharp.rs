@@ -1109,3 +1109,11 @@ fn ilist_tensor_inputs_and_gradients() {
         "Tensor lists passed\n"
     );
 }
+
+#[test]
+fn typed_arrays_lists_shapes_and_shared_construction() {
+    assert_eq!(
+        run(include_str!("gpu/TorchInputs.csxx"), true),
+        "Typed input factories passed\n"
+    );
+}

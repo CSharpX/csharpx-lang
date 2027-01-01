@@ -8,9 +8,9 @@ public static partial class torch
     {
         private static Tensor ArrayHeader(int length, long[] shape, ScalarType type)
         {
-            var value = new Tensor(shape ?? new long[] { length }, type, false);
-            if (value.count != length) throw new ArgumentException("Array shape must match its length.");
-            return value;
+            if (shape != null && Count(shape) != length)
+                throw new ArgumentException("Array shape must match its length.");
+            return new Tensor(shape ?? new long[] { length }, type, false);
         }
 
         internal static Tensor Wrap(long[] data, long[] shape)
@@ -70,67 +70,39 @@ public static partial class torch
         }
     }
 
-    private static Tensor FromTypedArray(Tensor source, ScalarType? dtype, Device device, bool requires_grad)
-    {
-        // A dtype conversion already makes an independent copy.
-        var type = dtype ?? source.dtype;
-        var result = type == source.dtype ? source.clone() : source.CastData(type);
-        return result.Place(device).requires_grad_(requires_grad);
-    }
-
-    public static Tensor tensor(long scalar, ScalarType? dtype = null, Device device = null, bool requires_grad = false)
+    public static Tensor tensor(long scalar, ScalarType? dtype = null, Device? device = null, bool requires_grad = false)
         => Finish(Tensor.Wrap(new long[] { scalar }, new long[0]), dtype, device, requires_grad);
-    public static Tensor tensor(long[] rawArray, ScalarType? dtype = null, Device device = null, bool requires_grad = false)
-        => FromTypedArray(Tensor.Wrap(rawArray, null), dtype, device, requires_grad);
-    public static Tensor tensor(long[] rawArray, long[] dimensions, ScalarType? dtype = null, Device device = null, bool requires_grad = false)
-        => FromTypedArray(Tensor.Wrap(rawArray, dimensions), dtype, device, requires_grad);
     public static Tensor from_array(long[] data) => Tensor.Wrap(data, null);
 
-    public static Tensor tensor(int scalar, ScalarType? dtype = null, Device device = null, bool requires_grad = false)
+    public static Tensor tensor(int scalar, Device? device = null, bool requires_grad = false)
+        => tensor(scalar, null, device, requires_grad);
+    public static Tensor tensor(int scalar, ScalarType? dtype, Device? device = null, bool requires_grad = false)
         => Finish(Tensor.Wrap(new int[] { scalar }, new long[0]), dtype, device, requires_grad);
-    public static Tensor tensor(int[] rawArray, ScalarType? dtype = null, Device device = null, bool requires_grad = false)
-        => FromTypedArray(Tensor.Wrap(rawArray, null), dtype, device, requires_grad);
-    public static Tensor tensor(int[] rawArray, long[] dimensions, ScalarType? dtype = null, Device device = null, bool requires_grad = false)
-        => FromTypedArray(Tensor.Wrap(rawArray, dimensions), dtype, device, requires_grad);
     public static Tensor from_array(int[] data) => Tensor.Wrap(data, null);
 
-    public static Tensor tensor(short scalar, ScalarType? dtype = null, Device device = null, bool requires_grad = false)
+    public static Tensor tensor(short scalar, Device? device = null, bool requires_grad = false)
+        => tensor(scalar, null, device, requires_grad);
+    public static Tensor tensor(short scalar, ScalarType? dtype, Device? device = null, bool requires_grad = false)
         => Finish(Tensor.Wrap(new short[] { scalar }, new long[0]), dtype, device, requires_grad);
-    public static Tensor tensor(short[] rawArray, ScalarType? dtype = null, Device device = null, bool requires_grad = false)
-        => FromTypedArray(Tensor.Wrap(rawArray, null), dtype, device, requires_grad);
-    public static Tensor tensor(short[] rawArray, long[] dimensions, ScalarType? dtype = null, Device device = null, bool requires_grad = false)
-        => FromTypedArray(Tensor.Wrap(rawArray, dimensions), dtype, device, requires_grad);
     public static Tensor from_array(short[] data) => Tensor.Wrap(data, null);
 
-    public static Tensor tensor(byte scalar, ScalarType? dtype = null, Device device = null, bool requires_grad = false)
+    public static Tensor tensor(byte scalar, Device? device = null, bool requires_grad = false)
+        => tensor(scalar, null, device, requires_grad);
+    public static Tensor tensor(byte scalar, ScalarType? dtype, Device? device = null, bool requires_grad = false)
         => Finish(Tensor.Wrap(new byte[] { scalar }, new long[0]), dtype, device, requires_grad);
-    public static Tensor tensor(byte[] rawArray, ScalarType? dtype = null, Device device = null, bool requires_grad = false)
-        => FromTypedArray(Tensor.Wrap(rawArray, null), dtype, device, requires_grad);
-    public static Tensor tensor(byte[] rawArray, long[] dimensions, ScalarType? dtype = null, Device device = null, bool requires_grad = false)
-        => FromTypedArray(Tensor.Wrap(rawArray, dimensions), dtype, device, requires_grad);
     public static Tensor from_array(byte[] data) => Tensor.Wrap(data, null);
 
-    public static Tensor tensor(sbyte scalar, ScalarType? dtype = null, Device device = null, bool requires_grad = false)
+    public static Tensor tensor(sbyte scalar, Device? device = null, bool requires_grad = false)
+        => tensor(scalar, null, device, requires_grad);
+    public static Tensor tensor(sbyte scalar, ScalarType? dtype, Device? device = null, bool requires_grad = false)
         => Finish(Tensor.Wrap(new sbyte[] { scalar }, new long[0]), dtype, device, requires_grad);
-    public static Tensor tensor(sbyte[] rawArray, ScalarType? dtype = null, Device device = null, bool requires_grad = false)
-        => FromTypedArray(Tensor.Wrap(rawArray, null), dtype, device, requires_grad);
-    public static Tensor tensor(sbyte[] rawArray, long[] dimensions, ScalarType? dtype = null, Device device = null, bool requires_grad = false)
-        => FromTypedArray(Tensor.Wrap(rawArray, dimensions), dtype, device, requires_grad);
     public static Tensor from_array(sbyte[] data) => Tensor.Wrap(data, null);
 
-    public static Tensor tensor(bool scalar, ScalarType? dtype = null, Device device = null, bool requires_grad = false)
+    public static Tensor tensor(bool scalar, ScalarType? dtype = null, Device? device = null, bool requires_grad = false)
         => Finish(Tensor.Wrap(new bool[] { scalar }, new long[0]), dtype, device, requires_grad);
-    public static Tensor tensor(bool[] rawArray, ScalarType? dtype = null, Device device = null, bool requires_grad = false)
-        => FromTypedArray(Tensor.Wrap(rawArray, null), dtype, device, requires_grad);
-    public static Tensor tensor(bool[] rawArray, long[] dimensions, ScalarType? dtype = null, Device device = null, bool requires_grad = false)
-        => FromTypedArray(Tensor.Wrap(rawArray, dimensions), dtype, device, requires_grad);
     public static Tensor from_array(bool[] data) => Tensor.Wrap(data, null);
 
-    public static Tensor tensor(double scalar, ScalarType? dtype = null, Device device = null, bool requires_grad = false)
+    public static Tensor tensor(double scalar, ScalarType? dtype = null, Device? device = null, bool requires_grad = false)
         => Finish(Tensor.Wrap(new double[] { scalar }, new long[0]), dtype, device, requires_grad);
-    public static Tensor tensor(double[] rawArray, ScalarType? dtype = null, Device device = null, bool requires_grad = false)
-        => FromTypedArray(Tensor.Wrap(rawArray, null), dtype, device, requires_grad);
-    public static Tensor tensor(double[] rawArray, long[] dimensions, ScalarType? dtype = null, Device device = null, bool requires_grad = false)
-        => FromTypedArray(Tensor.Wrap(rawArray, dimensions), dtype, device, requires_grad);
     public static Tensor from_array(double[] data) => Tensor.Wrap(data, null);
 }

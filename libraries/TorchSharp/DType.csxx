@@ -101,23 +101,11 @@ public static partial class torch
         return !is_floating_point(from) || is_floating_point(to);
     }
 
-    public static Tensor tensor(Half scalar, ScalarType? dtype = null, Device device = null, bool requires_grad = false)
+    public static Tensor tensor(Half scalar, ScalarType? dtype = null, Device? device = null, bool requires_grad = false)
         => Finish(Tensor.ReducedArray(new Half[] { scalar }, null, new long[0], false), dtype, device, requires_grad);
 
-    public static Tensor tensor(BFloat16 scalar, ScalarType? dtype = null, Device device = null, bool requires_grad = false)
+    public static Tensor tensor(BFloat16 scalar, ScalarType? dtype = null, Device? device = null, bool requires_grad = false)
         => Finish(Tensor.ReducedArray(null, new BFloat16[] { scalar }, new long[0], false), dtype, device, requires_grad);
-
-    public static Tensor tensor(Half[] rawArray, ScalarType? dtype = null, Device device = null, bool requires_grad = false)
-        => Finish(Tensor.ReducedArray(rawArray, null, null, true), dtype, device, requires_grad);
-
-    public static Tensor tensor(BFloat16[] rawArray, ScalarType? dtype = null, Device device = null, bool requires_grad = false)
-        => Finish(Tensor.ReducedArray(null, rawArray, null, true), dtype, device, requires_grad);
-
-    public static Tensor tensor(Half[] rawArray, long[] dimensions, ScalarType? dtype = null, Device device = null, bool requires_grad = false)
-        => Finish(Tensor.ReducedArray(rawArray, null, dimensions, true), dtype, device, requires_grad);
-
-    public static Tensor tensor(BFloat16[] rawArray, long[] dimensions, ScalarType? dtype = null, Device device = null, bool requires_grad = false)
-        => Finish(Tensor.ReducedArray(null, rawArray, dimensions, true), dtype, device, requires_grad);
 
     public static Tensor from_array(Half[] data) => Tensor.ReducedArray(data, null, null, false);
     public static Tensor from_array(BFloat16[] data) => Tensor.ReducedArray(null, data, null, false);
@@ -130,7 +118,7 @@ public static partial class torch
             int n = fp16 == null ? bf16.Length : fp16.Length;
             if (shape == null) shape = new long[] { n };
             if (Count(shape) != n) throw new ArgumentException("Tensor shape does not match the number of elements.");
-            var tensor = new Tensor(shape, fp16 != null ? ScalarType.Float16 : ScalarType.BFloat16);
+            var tensor = new Tensor(shape, fp16 != null ? ScalarType.Float16 : ScalarType.BFloat16, copy);
             if (!copy)
             {
                 tensor.version.Halves = fp16;

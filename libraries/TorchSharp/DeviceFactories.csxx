@@ -155,14 +155,10 @@ public static partial class torch
         => Finish(eye(n), dtype, device, requires_grad);
     public static Tensor eye(long n, long m, ScalarType? dtype = null, Device device = null, bool requires_grad = false)
         => Finish(eye(n, m), dtype, device, requires_grad);
-    public static Tensor tensor(float scalar, ScalarType? dtype = null, Device device = null, bool requires_grad = false)
+    public static Tensor tensor(float scalar, Device? device = null, bool requires_grad = false)
+        => tensor(scalar, null, device, requires_grad);
+    public static Tensor tensor(float scalar, ScalarType? dtype, Device? device = null, bool requires_grad = false)
         => Finish(tensor(scalar), dtype, device, requires_grad);
-    public static Tensor tensor(float[] rawArray, ScalarType? dtype = null, Device device = null, bool requires_grad = false)
-        => Finish(tensor(rawArray, new long[0]), dtype, device, requires_grad);
-    public static Tensor tensor(float[,] rawArray, ScalarType? dtype = null, Device device = null, bool requires_grad = false)
-        => Finish(tensor(rawArray), dtype, device, requires_grad);
-    public static Tensor tensor(float[] rawArray, long[] dimensions, ScalarType? dtype = null, Device device = null, bool requires_grad = false)
-        => Finish(tensor(rawArray, dimensions), dtype, device, requires_grad);
 
     // Positional device parameters remain available alongside the optional
     // dtype slot. Rename the parameter to keep device: calls unambiguous.
@@ -207,8 +203,6 @@ public static partial class torch
     public static Tensor randn(long[] size, Device target, bool requires_grad = false)
         => randn(size).Place(target).requires_grad_(requires_grad);
 
-    public static Tensor tensor(float value, Device target, bool requires_grad = false)
-        => tensor(value).Place(target).requires_grad_(requires_grad);
     public static Tensor tensor(float[] data, Device target, bool requires_grad = false)
         => tensor(data).Place(target).requires_grad_(requires_grad);
     public static Tensor tensor(float[,] data, Device target, bool requires_grad = false)

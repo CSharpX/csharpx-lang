@@ -48,7 +48,7 @@ public static partial class torch
         if (data == null) throw new ArgumentNullException("data");
         if (dimensions == null) throw new ArgumentNullException("dimensions");
         if (dimensions.Length == 0) dimensions = new long[] { data.Length };
-        return new Tensor(data, dimensions).clone();
+        return CopyInput(new Tensor(data, dimensions), null, null, false, null);
     }
 
     public static Tensor from_array(float[] data)
@@ -58,16 +58,7 @@ public static partial class torch
     }
 
     public static Tensor tensor(float[,] data)
-    {
-        if (data == null) throw new ArgumentNullException("data");
-        int rows = data.GetLength(0);
-        int cols = data.GetLength(1);
-        Tensor result = zeros(rows, cols);
-        for (int i = 0; i < rows; i++)
-            for (int j = 0; j < cols; j++)
-                result.values[i * cols + j] = data[i, j];
-        return result;
-    }
+        => tensor(rawArray:data, dtype:null);
 
     public static Tensor zeros(params long[] size) => new Tensor(size, ScalarType.Float32);
     public static Tensor ones(params long[] size) => full(size, 1.0f);
